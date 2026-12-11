@@ -58,7 +58,9 @@ public class RedSoloA extends Auto {
                 // 3-4 at the upward cell until the park reserve cuts it (endgame watcher at 3 s).
                 tipLoopRoutine(),
 
-                parkRoutine(),
+                // Dynamic park from wherever the loop ended (fixed ParkPose path assumes
+                // the robot is still at the scoring flower).
+                driveToParkPose(),
                 shoot(AutoTune.finalExtraFeedMs),
                 stopSpinUnlessKept(),
                 setIntake(0)

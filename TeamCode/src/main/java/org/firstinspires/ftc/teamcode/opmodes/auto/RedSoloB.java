@@ -47,8 +47,8 @@ public class RedSoloB extends Auto {
                 // 3-4 at the upward cell until the park reserve cuts it (endgame watcher at 3 s).
                 tipLoopRoutine(),
 
-                onlyIf(() -> flowerStageDone, parkRoutine()),
-                onlyIf(() -> !flowerStageDone, parkFromScoringRoutine()),
+                // Dynamic park from wherever the loop ended (both old fixed park paths end here).
+                driveToParkPose(),
 
                 finishRoutine()
         );

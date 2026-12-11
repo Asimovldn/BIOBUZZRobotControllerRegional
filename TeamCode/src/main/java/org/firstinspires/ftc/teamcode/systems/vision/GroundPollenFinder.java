@@ -47,9 +47,13 @@ public class GroundPollenFinder extends Mechanism {
         /** Left distance from robot centre to the lens, inches (0 if centred). */
         public static double lateralLeftIn = 0;
         public static double minGroundDistIn = 4;
-        public static double maxGroundDistIn = 84;
-        /** Chase yellow pollen only (default). Off = also chase red/blue nectar. */
-        public static boolean yellowOnly = true;
+        public static double maxGroundDistIn = 48;
+        /**
+         * Chase yellow pollen only when true. Default false: tipped cells also spill their
+         * staged NECTAR (Manual 10.3.1: 3 per upward cell) onto the floor, and launched nectar
+         * tips the hive too - the alliance-side midline filter keeps opponent nectar out.
+         */
+        public static boolean yellowOnly = false;
         /**
          * RULE: the robot cannot cross the middle line. Pollens are only accepted on the
          * robot's own side of x = {@link #midlineXIn} (its alliance half; BIOBUZZ G304 starts
