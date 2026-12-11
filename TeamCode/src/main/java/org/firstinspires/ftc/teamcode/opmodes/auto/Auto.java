@@ -97,6 +97,16 @@ public abstract class Auto extends RobotOpMode {
         public static int pollenMaxTargets = 4;
         /** Stop this far short of the ball centre so the intake mouth reaches it, inches. */
         public static double pollenStopShortIn = 6;
+        /**
+         * Spin-scan at each search stop: the 60deg-down ground Limelight only sees a narrow
+         * strip ahead, so rotate in steps and chase anything that appears, instead of only
+         * looking where the robot happens to face on arrival.
+         */
+        public static boolean scanEnabled = true;
+        public static int scanSteps = 8;
+        public static double scanStepToleranceDeg = 12;
+        public static int scanSettleFrames = 3;
+        public static double scanTimeoutMs = 7000;
         /** If this hive area has no (more) pollen to fill up, drive to the other hive and search there. */
         public static boolean pollenRelocateEnabled = true;
         /** Search pose = other opening offset this far toward our alliance wall, inches. */
@@ -588,6 +598,14 @@ public abstract class Auto extends RobotOpMode {
         final AtomicInteger stillCount = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicReference<Pose> targetBall =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        // Spin-scan state (see AutoTune.scanEnabled).
+        final AtomicBoolean scanning = new AtomicBoolean();
+        final AtomicBoolean scanRestarted = new AtomicBoolean();
+        final AtomicInteger scanStep = new AtomicInteger();
+        final AtomicInteger settledFrames = new AtomicInteger();
+        final AtomicLong scanStartNs = new AtomicLong();
+        final java.util.concurrent.atomic.AtomicReference<Double> scanTargetHeading =
+                new java.util.concurrent.atomic.AtomicReference<>(0.0);
 
         return Command.build()
                 .setStart(() -> {
@@ -600,6 +618,12 @@ public abstract class Auto extends RobotOpMode {
                     blocked.set(false);
                     stillCount.set(0);
                     targetBall.set(null);
+                    scanning.set(AutoTune.scanEnabled);
+                    scanRestarted.set(false);
+                    scanStep.set(0);
+                    settledFrames.set(0);
+                    scanStartNs.set(now);
+                    scanTargetHeading.set(follower.pose().heading());
                     intake.setThrottle(1);
                 })
                 .setExecute(() -> {
@@ -609,6 +633,39 @@ public abstract class Auto extends RobotOpMode {
                     if (pollenFinder.hasPollen()) {
                         lastSeenNs.set(System.nanoTime());
                         seenOut.set(true);
+                    }
+
+                    if (scanning.get()) {
+                        Pose cur0 = follower.pose();
+                        if (pollenFinder.hasPollen()) {
+                            // Ball in view: stop spinning and let the chase below drive to it.
+                            scanning.set(false);
+                            follower.hold(cur0);
+                            return;
+                        }
+                        double scanElapsedMs = (System.nanoTime() - scanStartNs.get()) * 1e-6;
+                        if (scanElapsedMs >= AutoTune.scanTimeoutMs) {
+                            blocked.set(true);
+                            return;
+                        }
+                        double targetHeading = scanTargetHeading.get();
+                        double err = Math.abs(Util.wrapRad(targetHeading - cur0.heading()));
+                        if (err < Math.toRadians(AutoTune.scanStepToleranceDeg)) {
+                            if (settledFrames.incrementAndGet() >= Math.max(1, AutoTune.scanSettleFrames)) {
+                                settledFrames.set(0);
+                                if (scanStep.incrementAndGet() >= Math.max(1, AutoTune.scanSteps)) {
+                                    scanning.set(false);
+                                    blocked.set(true);
+                                    return;
+                                }
+                                scanTargetHeading.set(targetHeading
+                                        + Math.toRadians(360.0 / Math.max(1, AutoTune.scanSteps)));
+                            }
+                        } else {
+                            settledFrames.set(0);
+                        }
+                        follower.hold(new Pose(cur0.x(), cur0.y(), scanTargetHeading.get()));
+                        return;
                     }
 
                     if (follower.isBusy()) return;
@@ -632,7 +689,19 @@ public abstract class Auto extends RobotOpMode {
                     }
 
                     Pose ball = pollenFinder.nearest();
-                    if (ball == null) return;
+                    if (ball == null) {
+                        // Visible balls are gone: one more spin here before giving up the
+                        // stop (more may be beside/behind the robot, outside the strip).
+                        if (AutoTune.scanEnabled && arrivals.get() > 0 && !scanRestarted.get()) {
+                            scanRestarted.set(true);
+                            scanning.set(true);
+                            scanStep.set(0);
+                            settledFrames.set(0);
+                            scanStartNs.set(System.nanoTime());
+                            scanTargetHeading.set(follower.pose().heading());
+                        }
+                        return;
+                    }
 
                     Pose cur = follower.pose();
 
@@ -665,13 +734,17 @@ public abstract class Auto extends RobotOpMode {
                     double elapsedMs = (System.nanoTime() - startNs.get()) * 1e-6;
                     double unseenMs = (System.nanoTime() - lastSeenNs.get()) * 1e-6;
                     boolean readyNow = pollenFinder != null && pollenFinder.isReady();
+                    double stopBudgetMs = AutoTune.scanEnabled
+                            ? Math.max(AutoTune.pollenChaseTimeoutMs, AutoTune.scanTimeoutMs)
+                            : AutoTune.pollenChaseTimeoutMs;
                     return blocked.get()
-                            || elapsedMs >= AutoTune.pollenChaseTimeoutMs
+                            || elapsedMs >= stopBudgetMs
                             || arrivals.get() >= budget.get()
                             // No-see give-up only counts once the finder is up; right after
                             // init the Limelight is still reloading its neural pipeline and
                             // legitimately returns invalid results for a short grace period.
-                            || (readyNow && unseenMs >= AutoTune.pollenNoSeeGiveUpMs && !follower.isBusy())
+                            // It also must not fire mid-scan (follower briefly settles between steps).
+                            || (readyNow && !scanning.get() && unseenMs >= AutoTune.pollenNoSeeGiveUpMs && !follower.isBusy())
                             || (!readyNow && elapsedMs >= 2500);
                 })
                 .setEnd(c -> {
@@ -849,16 +922,17 @@ public abstract class Auto extends RobotOpMode {
                                 // Latch-off rules (a sweep that never searched - headroom 0 while
                                 // still carrying preloads - never counts):
                                 // - gotNew: reset the dry counter.
+                                // - saw nothing at any stop: every stop spin-scanned a full turn
+                                //   and the finder still saw no ball at all -> done (park).
+                                //   This is only reachable after real 360deg searching, unlike
+                                //   the old narrow-strip glance that latched off instantly.
                                 // - seen but collected nothing 3 sweeps running: projections are
                                 //   unreachable, touring more stops will not fix that -> done.
-                                // - saw nothing at all: do NOT latch. One blind tour may be a
-                                //   transient (pipeline reload, heading, balls just spilled);
-                                //   the loop keeps searching until its time cut instead of
-                                //   parking with 20s unused. Finder blindness is a tuning
-                                //   problem (see VisionTest raw vs filtered), not a loop exit.
                                 boolean searched = sweepHeadroom.get() > 0;
                                 if (gotNew) {
                                     drySweeps.set(0);
+                                } else if (searched && !seen.get()) {
+                                    loopDone.set(true);
                                 } else if (searched && seen.get() && drySweeps.incrementAndGet() >= 3) {
                                     loopDone.set(true);
                                 }
