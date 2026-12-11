@@ -94,8 +94,8 @@ public class Turret extends Mechanism {
      * Limelight (fiducial bias learning is off in that mode; odometry/SOTM aiming still works).
      */
     private static boolean sharedWithGroundFinder() {
-        return GroundPollenFinder.LimelightTune.enabled
-                && "Ethernet Device".equals(GroundPollenFinder.LimelightTune.limelightName);
+        return GroundPollenFinder.GroundLimelightTune.enabled
+                && "Ethernet Device".equals(GroundPollenFinder.GroundLimelightTune.limelightName);
     }
 
     public void reset() {
