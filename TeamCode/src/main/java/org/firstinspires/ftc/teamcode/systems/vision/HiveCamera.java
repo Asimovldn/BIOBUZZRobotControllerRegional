@@ -62,6 +62,8 @@ public class HiveCamera extends Mechanism {
         public static int confirmFrames = 5;
         /** AprilTag decimation: 1 = best range/slowest, 3 = default/fastest. */
         public static int decimation = 2;
+        /** Stream the webcam preview to the Driver Station. Off saves Control Hub CPU/bandwidth in matches. */
+        public static boolean liveView = false;
         // Webcam extrinsics from robot centre, inches/degrees. Only used for the tag-derived aim
         // point (AutoTune.tippedAimMode == 1); the tipped yes/no decision does not need them.
         public static double camForwardIn = 0;
@@ -113,6 +115,7 @@ public class HiveCamera extends Mechanism {
             processor.setDecimation(Math.max(1, Math.min(3, Tune.decimation)));
             portal = new VisionPortal.Builder()
                     .setCamera(runtime.hardwareMap.get(WebcamName.class, Tune.webcamName))
+                    .enableLiveView(Tune.liveView)
                     .addProcessor(processor)
                     .build();
             ready = true;
