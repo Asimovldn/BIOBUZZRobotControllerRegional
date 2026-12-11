@@ -944,7 +944,15 @@ public abstract class Auto extends RobotOpMode {
                                 && arrivals.get() == stageStart.get() && possessionHeadroom() > 0,
                         sequential(
                                 instant(() -> gardenDone.set(true)),
-                                driveToSearchPose(() -> paths == null ? null : paths.gardenPose),
+                                // Offset toward field centre: a full spin at the garden pose
+                                // itself (12.7, 8.2) sweeps the nose into the south/west walls.
+                                driveToSearchPose(() -> {
+                                    if (paths == null || paths.gardenPose == null) return null;
+                                    Pose g = paths.gardenPose;
+                                    double ox = g.x() < Context.FIELD_CENTER ? 6 : -6;
+                                    double oy = g.y() < Context.FIELD_CENTER ? 6 : -6;
+                                    return new Pose(g.x() + ox, g.y() + oy, g.heading());
+                                }),
                                 chasePollens(arrivals, seen),
                                 driveToSearchPose(() -> shootingSpotFor(endLoc.get()))
                         )),
@@ -981,10 +989,10 @@ public abstract class Auto extends RobotOpMode {
                             && (cycleProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls),
                     sequential(
                             instant(() -> {
-                                if (firstEnd.get() == null) {
-                                    firstEnd.set(Context.HiveLocations.sideForPose(
-                                            follower.pose(), runtime.location));
-                                }
+                                // Nearest end first, recomputed each cycle (robot ends a
+                                // cycle at the far end; cycle 2 should start there).
+                                firstEnd.set(Context.HiveLocations.sideForPose(
+                                        follower.pose(), runtime.location));
                                 cycleStart.set(arrivals.get());
                                 cycleProgressed.set(false);
                                 cycleHeadroom.set(possessionHeadroom());
@@ -1023,6 +1031,7 @@ public abstract class Auto extends RobotOpMode {
         // shot blind): intake dwell first so all 4 are queued before the opening block.
         stages.add(onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls,
                 sequential(
+                        instant(() -> ramp.set(ramp.on())),
                         setIntake(1),
                         waitMs(AutoTune.preloadDwellMs),
                         setIntake(0),
