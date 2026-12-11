@@ -51,7 +51,13 @@ public class GroundPollenFinder extends Mechanism {
         public static double forwardOffsetIn = 8.5;
         /** Left distance from robot centre to the lens, inches (0 if centred). */
         public static double lateralLeftIn = 0;
-        public static double minGroundDistIn = 4;
+        /**
+         * Closest accepted ground distance from the lens foot. Was 4in: with H=8in and pitch
+         * 60deg the whole visible strip is only ~0-13in ahead of the lens, and that rejected
+         * every ball in the lower half of the image (e.g. right at the intake) - raw
+         * detections on the Limelight, zero filtered in code.
+         */
+        public static double minGroundDistIn = 0;
         public static double maxGroundDistIn = 48;
         /**
          * Yellow pollen ONLY (this team's intent): recollect the pollen that was launched at
@@ -161,15 +167,20 @@ public class GroundPollenFinder extends Mechanism {
     private Pose toFieldPose(LLResultTypes.DetectorResult dr, Pose robot) {
         String cls = dr.getClassName();
         if (cls == null) { rejectClass++; return null; }
-        boolean yellow = cls.equalsIgnoreCase("yellow_pollen");
-        boolean nectar = cls.toLowerCase().contains("nectar");
+        // Normalize before matching (trim/case/spaces) and fall back to classId 0 = yellow_pollen
+        // in the v2 label order when the name string is empty, so a label-format quirk in the
+        // JSON cannot silently reject every pollen.
+        String norm = cls.trim().toLowerCase().replace(' ', '_');
+        boolean yellow = norm.contains("yellow_pollen") || norm.equals("pollen")
+                || (norm.isEmpty() && dr.getClassId() == 0);
+        boolean nectar = norm.contains("nectar");
         if (GroundLimelightTune.yellowOnly ? !yellow : !(yellow || nectar)) { rejectClass++; return null; }
 
         double txRad = Math.toRadians(dr.getTargetXDegrees()); // + = right of optical axis
         double tyRad = Math.toRadians(dr.getTargetYDegrees()); // + = up from optical axis
 
         double depressionRad = Math.toRadians(GroundLimelightTune.cameraPitchDownDeg) - tyRad;
-        if (depressionRad < Math.toRadians(3) || depressionRad > Math.toRadians(85)) { rejectAngle++; return null; }
+        if (depressionRad < Math.toRadians(3) || depressionRad > Math.toRadians(89)) { rejectAngle++; return null; }
 
         double groundDist = GroundLimelightTune.cameraHeightIn / Math.tan(depressionRad);
         if (groundDist < GroundLimelightTune.minGroundDistIn || groundDist > GroundLimelightTune.maxGroundDistIn) { rejectDist++; return null; }

@@ -95,8 +95,12 @@ public abstract class Auto extends RobotOpMode {
         public static double pollenNoSeeGiveUpMs = 1200;
         /** Balls to collect per chase stage before stopping on its own (also capped by possession, below). */
         public static int pollenMaxTargets = 4;
-        /** Stop this far short of the ball centre so the intake mouth reaches it, inches. */
-        public static double pollenStopShortIn = 6;
+        /**
+         * Stop this far short of the ball centre so the intake mouth reaches it, inches.
+         * Must exceed the ground Limelight forward offset (8.5in on this robot) or the lens
+         * overshoots the ball centre at the stop and the ball leaves the filtered strip.
+         */
+        public static double pollenStopShortIn = 11;
         /**
          * Spin-scan at each search stop: the 60deg-down ground Limelight only sees a narrow
          * strip ahead, so rotate in steps and chase anything that appears, instead of only
