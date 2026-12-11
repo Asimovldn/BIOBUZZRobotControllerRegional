@@ -52,16 +52,13 @@ public class RedSoloA extends Auto {
                 setIntake(1),
                 stopSpinUnlessKept(),
 
-                followPath("backupScoring"),
-
-                // Tip loop: sweep for pollen (both hives, then garden) and shoot blocks of
-                // 3-4 at the upward cell until the park reserve cuts it (endgame watcher at 3 s).
+                // Tip cycle straight from the scoring-flower press pose (backupScoring drive
+                // cut: it only repositioned for the old fixed park path). Cuts ~1-2s.
                 tipLoopRoutine(),
 
-                // Dynamic park from wherever the loop ended (fixed ParkPose path assumes
-                // the robot is still at the scoring flower).
+                // Dynamic park from wherever the cycle ended. Post-park shot cut: the 3s
+                // endgame watcher dumps leftovers from park anyway.
                 driveToParkPose(),
-                shoot(AutoTune.finalExtraFeedMs),
                 stopSpinUnlessKept(),
                 setIntake(0)
         );

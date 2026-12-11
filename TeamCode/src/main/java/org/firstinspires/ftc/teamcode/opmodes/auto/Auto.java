@@ -55,7 +55,7 @@ public abstract class Auto extends RobotOpMode {
 
     @Config
     public static class AutoTune {
-        public static double readyTimeoutMs = 2500;
+        public static double readyTimeoutMs = 1500;
         public static double flowerRampMs = 120;
         public static double feedMs = 900;
         public static double shootMs = 2100;
@@ -149,8 +149,10 @@ public abstract class Auto extends RobotOpMode {
         public static double tipLoopMinSecLeft = 6;
         /** Loop is cut at this many seconds left (dynamic park + 3s endgame watcher take over after). */
         public static double tipLoopCutSec = 4.0;
-        /** Sweep/shoot repetitions in the loop (each block can earn another tip). */
-        public static int tipLoopMaxBlocks = 4;
+        /** Full cycle repetitions (both hive ends per cycle; each end shoots its own block). */
+        public static int tipLoopMaxBlocks = 2;
+        /** Intake dwell at cycle start to pull tile preloads into the shooter before shooting, ms. */
+        public static double preloadDwellMs = 800;
         /** Minimum carried balls to shoot a block (Manual: enough in the upward cell tips the hive). */
         public static int tipMinBlockBalls = 2;
         public static double tipBlockFeedMs = 2400;
@@ -781,6 +783,31 @@ public abstract class Auto extends RobotOpMode {
         return searchPoseFor(here);
     }
 
+    /**
+     * Shooting spot on the middle tiles facing one hive end: centre clear of the frame base
+     * by {@code hiveClearanceIn} (south of the frame for Audience, north for Scoring),
+     * aligned with that cell's goal x, heading at the cell. Garden is too far to shoot from,
+     * so blocks are shot from these spots (mirrored by alliance via the goal).
+     */
+    protected Pose shootingSpotFor(String location) {
+        Pose goal = Context.HiveLocations.get(runtime.GlobalAlliance, location);
+        if (goal == null) return null;
+
+        boolean audience = compare(location, "Audience");
+        double y = Context.FIELD_CENTER
+                + (audience ? -1 : 1) * (Context.HiveLocations.FRAME_HALF_DEPTH_IN + AutoTune.hiveClearanceIn);
+        double heading = Math.atan2(goal.y() - y, 0);
+        return new Pose(goal.x(), y, heading);
+    }
+
+    /** Side shooting/transit spot on the middle tiles beside the frame (alliance side), facing the hive centre. */
+    protected Pose sideShootingSpot() {
+        boolean blue = runtime.GlobalAlliance == Context.Alliance.BLUE;
+        double x = Context.FIELD_CENTER
+                + (blue ? 1 : -1) * (Context.HiveLocations.FRAME_HALF_WIDTH_IN + AutoTune.hiveClearanceIn);
+        return new Pose(x, Context.FIELD_CENTER, blue ? Math.PI : 0);
+    }
+
     /** Drives to {@link #otherHiveSearchPose()}, computed when it runs. */
     protected Command driveToOtherHiveSearch() {
         return driveToSearchPose(this::otherHiveSearchPose);
@@ -891,66 +918,117 @@ public abstract class Auto extends RobotOpMode {
     }
 
     /**
-     * Tip loop for the tail of auto: repeatedly sweep for pollen (both hive areas, then garden),
-     * and whenever the robot carries at least {@code tipMinBlockBalls}, shoot a block at the
-     * upward-facing cell. The webcam counts confirmed tips, so aim follows the cell that is
-     * actually up. Stops when a whole sweep finds nothing new and there is no block to shoot,
-     * when the loop budget runs out, or when the park reserve / endgame watcher cuts it.
-     * This is how auto keeps earning tips (3-4) after the fixed flower/garden route (2 max).
+     * One hive end of the tip cycle, at execution-time location {@code locSupplier}:
+     * drive to that end's middle-tile shooting spot (outside route around the frame),
+     * spin-scan/collect there; if nothing was found there and the garden has not been
+     * intaked yet this cycle, detour to the garden, collect, and return to the spot;
+     * then, if carrying at least a block, check the webcam tip state (aim follows tip
+     * parity in {@link #aim()}) and shoot the upward-facing cell from the spot.
+     */
+    protected Command tipEndStage(java.util.function.Supplier<String> locSupplier,
+                                  AtomicBoolean gardenDone,
+                                  AtomicInteger arrivals,
+                                  AtomicBoolean seen) {
+        final AtomicInteger stageStart = new AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<String> endLoc =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        return sequential(
+                instant(() -> {
+                    endLoc.set(locSupplier.get());
+                    stageStart.set(arrivals.get());
+                }),
+                driveToSearchPose(() -> shootingSpotFor(endLoc.get())),
+                chasePollens(arrivals, seen),
+                onlyIf(() -> AutoTune.pollenSearchGarden && !gardenDone.get() && finderReady()
+                                && arrivals.get() == stageStart.get() && possessionHeadroom() > 0,
+                        sequential(
+                                instant(() -> gardenDone.set(true)),
+                                driveToSearchPose(() -> paths == null ? null : paths.gardenPose),
+                                chasePollens(arrivals, seen),
+                                driveToSearchPose(() -> shootingSpotFor(endLoc.get()))
+                        )),
+                onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls, shootTipBlock())
+        );
+    }
+
+    /**
+     * Tip cycle for the tail of auto (after the fixed route's 2 tips), and the whole of
+     * Test Solo C. Per cycle, nearest hive end first:
+     * drive to its shooting spot, spin-search/collect floor pollen, garden detour only if
+     * that end found nothing (once per routine), shoot a block at the upward-facing cell
+     * (webcam tip parity decides which cell is up); transit to the other end via the
+     * outside corridor side spot, collecting perimeter pollen there, and repeat.
+     * Repeats while balls are being found, until the time cut; parks (early) only if a
+     * full cycle spin-scanned every stop and saw no ball at all.
      */
     protected Command tipLoopRoutine() {
         final AtomicInteger arrivals = new AtomicInteger();
         final AtomicBoolean seen = new AtomicBoolean();
-        final AtomicInteger sweepStart = new AtomicInteger();
-        final AtomicBoolean sweepProgressed = new AtomicBoolean(true);
+        final AtomicBoolean gardenDone = new AtomicBoolean(false);
         final AtomicBoolean loopDone = new AtomicBoolean(false);
-        final AtomicInteger drySweeps = new AtomicInteger();
-        final AtomicInteger sweepHeadroom = new AtomicInteger();
+        final AtomicBoolean cycleProgressed = new AtomicBoolean(true);
+        final AtomicInteger cycleStart = new AtomicInteger();
+        final AtomicInteger cycleHeadroom = new AtomicInteger();
+        final AtomicInteger dryCycles = new AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<String> firstEnd =
+                new java.util.concurrent.atomic.AtomicReference<>();
 
-        List<Command> blocks = new ArrayList<>();
+        List<Command> cycles = new ArrayList<>();
         for (int i = 0; i < Math.max(1, AutoTune.tipLoopMaxBlocks); i++) {
-            blocks.add(onlyIf(
+            cycles.add(onlyIf(
                     () -> !loopDone.get()
-                            && (sweepProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls),
+                            && (cycleProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls),
                     sequential(
                             instant(() -> {
-                                sweepStart.set(arrivals.get());
-                                sweepProgressed.set(false);
+                                if (firstEnd.get() == null) {
+                                    firstEnd.set(Context.HiveLocations.sideForPose(
+                                            follower.pose(), runtime.location));
+                                }
+                                cycleStart.set(arrivals.get());
+                                cycleProgressed.set(false);
+                                cycleHeadroom.set(possessionHeadroom());
                                 seen.set(false);
-                                sweepHeadroom.set(possessionHeadroom());
                             }),
-                            pollenSweep(arrivals, seen),
+                            tipEndStage(firstEnd::get, gardenDone, arrivals, seen),
+                            // Outside transit between ends: side spot on the middle tiles,
+                            // collecting anything that fell on the arena side en route.
+                            onlyIf(() -> AutoTune.pollenRelocateEnabled && finderReady()
+                                            && possessionHeadroom() > 0,
+                                    sequential(
+                                            driveToSearchPose(this::sideShootingSpot),
+                                            chasePollens(arrivals, seen)
+                                    )),
+                            tipEndStage(() -> Context.HiveLocations.opposite(firstEnd.get()),
+                                    gardenDone, arrivals, seen),
                             instant(() -> {
-                                boolean gotNew = arrivals.get() > sweepStart.get();
-                                sweepProgressed.set(gotNew);
-                                // Latch-off rules (a sweep that never searched - headroom 0 while
-                                // still carrying preloads - never counts):
-                                // - gotNew: reset the dry counter.
-                                // - saw nothing at any stop: every stop spin-scanned a full turn
-                                //   and the finder still saw no ball at all -> done (park).
-                                //   This is only reachable after real 360deg searching, unlike
-                                //   the old narrow-strip glance that latched off instantly.
-                                // - seen but collected nothing 3 sweeps running: projections are
-                                //   unreachable, touring more stops will not fix that -> done.
-                                boolean searched = sweepHeadroom.get() > 0;
+                                boolean gotNew = arrivals.get() > cycleStart.get();
+                                cycleProgressed.set(gotNew);
+                                boolean searched = cycleHeadroom.get() > 0;
                                 if (gotNew) {
-                                    drySweeps.set(0);
+                                    dryCycles.set(0);
                                 } else if (searched && !seen.get()) {
+                                    // Every stop spin-scanned a full turn and the finder
+                                    // saw no ball at all anywhere: done, park.
                                     loopDone.set(true);
-                                } else if (searched && seen.get() && drySweeps.incrementAndGet() >= 3) {
+                                } else if (searched && seen.get() && dryCycles.incrementAndGet() >= 2) {
                                     loopDone.set(true);
                                 }
-                            }),
-                            onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls, shootTipBlock())
+                            })
                     )));
         }
 
-        // Shoot a carried block first (Test Solo C starts with the 4 preloads): searching with
-        // a full robot wastes a whole sweep. Then sweep/shoot blocks until the cut; the
-        // routine's dynamic park and the 3s endgame watcher handle the finish.
         List<Command> stages = new ArrayList<>();
-        stages.add(onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls, shootTipBlock()));
-        stages.addAll(blocks);
+        // Preloads may sit on the tiles, not in the shooter (only 2 of 4 launched when we
+        // shot blind): intake dwell first so all 4 are queued before the opening block.
+        stages.add(onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls,
+                sequential(
+                        setIntake(1),
+                        waitMs(AutoTune.preloadDwellMs),
+                        setIntake(0),
+                        shootTipBlock()
+                )));
+        stages.addAll(cycles);
 
         return gated(AutoTune.tipLoopMinSecLeft, AutoTune.tipLoopCutSec,
                 onlyIf(() -> AutoTune.tipLoopEnabled && AutoTune.pollenChaseEnabled,

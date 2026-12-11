@@ -20,10 +20,11 @@ public class TestGroundRed extends Auto {
     @Override
     public Command routine() {
         return sequential(
-                // Tip loop: sweep for pollen (both hives, then garden) and shoot blocks of
-                // 3-4 at the upward cell until the park reserve cuts it (endgame watcher at 3 s).
+                // Tip cycle standalone: preload dwell + first block, then per-end
+                // spin/search/garden-fallback/shoot cycles until the 4s cut.
                 tipLoopRoutine(),
 
+                driveToParkPose(),
                 finishRoutine()
         );
     }
