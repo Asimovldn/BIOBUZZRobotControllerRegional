@@ -488,13 +488,13 @@ public abstract class Auto extends RobotOpMode {
         );
     }
 
-    /** Ramp off, flywheel off, ramp all the way up once the flywheel has stopped. */
+    /** Ramp off, flywheel off. Never ramp.maxUp(): it overextends the flower servo into the shooter (team instruction). */
     protected Command finishRoutine() {
         return sequential(
                 instant(() -> ramp.set(ramp.off())),
                 stopSpin(),
                 race(waitUntil(() -> shooter.atSpeed(0, 40)), waitMs(AutoTune.spinDownTimeoutMs)),
-                setRampMax()
+                instant(() -> ramp.set(ramp.off()))
         );
     }
 
