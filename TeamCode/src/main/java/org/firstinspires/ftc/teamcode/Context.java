@@ -95,6 +95,113 @@ public class Context {
             return compare(location, "Audience") ? "Scoring" : "Audience";
         }
 
+        // --- Hive frame obstacle (Manual 9.6.1: frame 49.46 in wide x 38.95 in deep at its base,
+        // centred on the field). Robot CENTRES must stay outside this rectangle inflated by a
+        // clearance margin, otherwise the chassis/nose kisses the frame when searching under a hive.
+        public static final double FRAME_HALF_WIDTH_IN = 49.46 / 2.0;  // x (red hive west, blue east)
+        public static final double FRAME_HALF_DEPTH_IN = 38.95 / 2.0;  // y (Audience/Scoring)
+
+        private static double frameLeft(double clearanceIn) { return FIELD_CENTER - FRAME_HALF_WIDTH_IN - clearanceIn; }
+        private static double frameRight(double clearanceIn) { return FIELD_CENTER + FRAME_HALF_WIDTH_IN + clearanceIn; }
+        private static double frameBottom(double clearanceIn) { return FIELD_CENTER - FRAME_HALF_DEPTH_IN - clearanceIn; }
+        private static double frameTop(double clearanceIn) { return FIELD_CENTER + FRAME_HALF_DEPTH_IN + clearanceIn; }
+
+        /** True when a robot centre at (x, y) would be inside the inflated hive-frame footprint. */
+        public static boolean insideHiveFrame(double x, double y, double clearanceIn) {
+            return x > frameLeft(clearanceIn) && x < frameRight(clearanceIn)
+                    && y > frameBottom(clearanceIn) && y < frameTop(clearanceIn);
+        }
+
+        /** True when segment (x1,y1)->(x2,y2) passes through the interior of the inflated footprint. */
+        public static boolean segmentHitsHiveFrame(double x1, double y1, double x2, double y2, double clearanceIn) {
+            double minX = frameLeft(clearanceIn), maxX = frameRight(clearanceIn);
+            double minY = frameBottom(clearanceIn), maxY = frameTop(clearanceIn);
+            double dx = x2 - x1, dy = y2 - y1;
+            double tMin = 0, tMax = 1;
+
+            if (Math.abs(dx) < 1e-9) {
+                if (x1 <= minX || x1 >= maxX) return false;
+            } else {
+                double t1 = (minX - x1) / dx, t2 = (maxX - x1) / dx;
+                tMin = Math.max(tMin, Math.min(t1, t2));
+                tMax = Math.min(tMax, Math.max(t1, t2));
+            }
+            if (Math.abs(dy) < 1e-9) {
+                if (y1 <= minY || y1 >= maxY) return false;
+            } else {
+                double t1 = (minY - y1) / dy, t2 = (maxY - y1) / dy;
+                tMin = Math.max(tMin, Math.min(t1, t2));
+                tMax = Math.min(tMax, Math.max(t1, t2));
+            }
+            return tMax > tMin && tMax > 0 && tMin < 1;
+        }
+
+        /**
+         * Pushes (x, y) out of the inflated footprint to the nearest edge, never pushing across
+         * the x=72 midline for the given alliance. Returns the input pose unchanged when outside.
+         */
+        public static Pose clampOutsideHiveFrame(Pose pose, double clearanceIn, Alliance alliance) {
+            if (pose == null || !insideHiveFrame(pose.x(), pose.y(), clearanceIn)) return pose;
+
+            double left = frameLeft(clearanceIn), right = frameRight(clearanceIn);
+            double bottom = frameBottom(clearanceIn), top = frameTop(clearanceIn);
+
+            double bestX = pose.x(), bestY = pose.y();
+            double bestDist = Double.MAX_VALUE;
+
+            // Own-side vertical edge + both horizontal edges are allowed pushes.
+            if (alliance != Alliance.BLUE) { // west edge (also when alliance unknown)
+                double d = pose.x() - left;
+                if (d < bestDist) { bestDist = d; bestX = left; bestY = pose.y(); }
+            }
+            if (alliance != Alliance.RED) { // east edge
+                double d = right - pose.x();
+                if (d < bestDist) { bestDist = d; bestX = right; bestY = pose.y(); }
+            }
+            {
+                double d = pose.y() - bottom;
+                if (d < bestDist) { bestDist = d; bestX = pose.x(); bestY = bottom; }
+            }
+            {
+                double d = top - pose.y();
+                if (d < bestDist) { bestDist = d; bestX = pose.x(); bestY = top; }
+            }
+
+            return new Pose(bestX, bestY, pose.heading());
+        }
+
+        /**
+         * Detour waypoint on the alliance-side face of the inflated footprint for a segment that
+         * hits it: the candidate (side corners / face midpoint) minimising travel whose two
+         * sub-segments stay clear. Null when no candidate works.
+         */
+        public static Pose hiveDetourWaypoint(double x1, double y1, double x2, double y2,
+                                             double clearanceIn, Alliance alliance) {
+            double edgeX = alliance == Alliance.BLUE
+                    ? frameRight(clearanceIn) : frameLeft(clearanceIn);
+            double bottom = frameBottom(clearanceIn), top = frameTop(clearanceIn);
+            double midY = Math.max(bottom, Math.min(top, (y1 + y2) / 2.0));
+
+            double[][] candidates = {
+                    {edgeX, bottom},
+                    {edgeX, top},
+                    {edgeX, midY},
+            };
+
+            Pose best = null;
+            double bestLen = Double.MAX_VALUE;
+            for (double[] c : candidates) {
+                double len = Math.hypot(c[0] - x1, c[1] - y1) + Math.hypot(x2 - c[0], y2 - c[1]);
+                boolean clear = !segmentHitsHiveFrame(x1, y1, c[0], c[1], clearanceIn)
+                        && !segmentHitsHiveFrame(c[0], c[1], x2, y2, clearanceIn);
+                if (clear && len < bestLen) {
+                    bestLen = len;
+                    best = new Pose(c[0], c[1], Math.atan2(y2 - c[1], x2 - c[0]));
+                }
+            }
+            return best;
+        }
+
         public HiveLocations(Context ctx) {
             this.ctx = ctx;
         }

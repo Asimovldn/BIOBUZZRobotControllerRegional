@@ -100,9 +100,15 @@ public abstract class Auto extends RobotOpMode {
         /** If this hive area has no (more) pollen to fill up, drive to the other hive and search there. */
         public static boolean pollenRelocateEnabled = true;
         /** Search pose = other opening offset this far toward our alliance wall, inches. */
-        public static double hiveSearchBackOffIn = 16;
+        public static double hiveSearchBackOffIn = 24;
         /** Search pose = other opening offset this far outward from field centre (y), inches. */
-        public static double hiveSearchOutwardIn = 8;
+        public static double hiveSearchOutwardIn = 12;
+        /**
+         * Hive-frame obstacle clearance (Manual 9.6.1 frame base 49.46 x 38.95 in at field centre):
+         * robot CENTRES stay at least this far outside the frame footprint on every dynamic drive
+         * (chase, hive relocation, park), detouring around the alliance-side face when needed.
+         */
+        public static double hiveClearanceIn = 12;
         // --- BIOBUZZ G407: never CONTROL more than 4 scoring elements ---
         public static int maxPossession = 4;
         /** Pre-loads contacting the robot at start (Manual G304.G: exactly 4). Software estimate only: no ball sensor in code. */
@@ -527,6 +533,30 @@ public abstract class Auto extends RobotOpMode {
         return Math.max(0, AutoTune.maxPossession - estimatedBalls - AutoTune.pollenAssumeCarrying);
     }
 
+    /** Clamps a drive target out of the inflated hive-frame obstacle (see Context.HiveLocations). */
+    protected Pose outsideHive(Pose target) {
+        return Context.HiveLocations.clampOutsideHiveFrame(
+                target, AutoTune.hiveClearanceIn, runtime.GlobalAlliance);
+    }
+
+    /**
+     * Dynamic path from {@code cur} to {@code target} that never cuts through the inflated
+     * hive-frame obstacle: the target is clamped outside the footprint first, and when the
+     * straight segment would still clip it, the path detours via the alliance-side face.
+     */
+    protected Path pathTo(Pose cur, Pose target) {
+        Pose dest = outsideHive(target);
+        if (!Context.HiveLocations.segmentHitsHiveFrame(
+                cur.x(), cur.y(), dest.x(), dest.y(), AutoTune.hiveClearanceIn)) {
+            return line(cur, dest).tangent();
+        }
+        Pose via = Context.HiveLocations.hiveDetourWaypoint(
+                cur.x(), cur.y(), dest.x(), dest.y(),
+                AutoTune.hiveClearanceIn, runtime.GlobalAlliance);
+        if (via == null) return line(cur, dest).tangent();
+        return curve(cur, via, dest).tangent();
+    }
+
     /**
      * Ground-Limelight pollen chase at the current spot: intake on, repeatedly drive to the
      * nearest pollen the Hive Vision finder currently sees (re-planned whenever the follower
@@ -591,7 +621,9 @@ public abstract class Auto extends RobotOpMode {
                             bearing);
 
                     if (Math.hypot(stop.x() - cur.x(), stop.y() - cur.y()) > 2) {
-                        follower.follow(line(cur, stop).tangent());
+                        // Never nose into the hive frame for a ball under it: stop is clamped
+                        // to the obstacle edge and the path detours around the frame if needed.
+                        follower.follow(pathTo(cur, stop));
                         following.set(true);
                     }
                 })
@@ -639,6 +671,9 @@ public abstract class Auto extends RobotOpMode {
                     startNs.set(System.nanoTime());
                     Pose search = targetSupplier.get();
                     Pose cur = follower.pose();
+                    // Hive-frame obstacle: pull the search pose outside the inflated footprint
+                    // first (the old 16in backoff still put the robot's nose on the frame).
+                    if (search != null) search = outsideHive(search);
                     // x-midline rule applies to every search pose too; refuse rather than cross.
                     if (search == null || pollenFinder == null
                             || !pollenFinder.isOnAllianceSide(search.x(), cur)) {
@@ -648,7 +683,7 @@ public abstract class Auto extends RobotOpMode {
                     target.set(search);
                     if (Math.hypot(search.x() - cur.x(), search.y() - cur.y())
                             > AutoTune.handoffToleranceIn) {
-                        follower.follow(line(cur, search).tangent());
+                        follower.follow(pathTo(cur, search));
                     }
                 })
                 .setExecute(() -> { })
@@ -791,12 +826,13 @@ public abstract class Auto extends RobotOpMode {
                 .setStart(() -> {
                     startNs.set(System.nanoTime());
                     Pose target = paths == null ? null : paths.parkPoseA;
+                    if (target != null) target = outsideHive(target);
                     park.set(target);
                     if (target == null) return;
                     Pose cur = follower.pose();
                     if (Math.hypot(target.x() - cur.x(), target.y() - cur.y())
                             > AutoTune.endgameParkToleranceIn) {
-                        follower.follow(line(cur, target).linear(cur, target));
+                        follower.follow(pathTo(cur, target));
                     }
                 })
                 .setExecute(() -> { })
