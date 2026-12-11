@@ -39,11 +39,11 @@ public class GroundPollenFinder extends Mechanism {
         public static int pipelineIndex = 1;
         public static int pollRateHz = 50;
         /** Lens height above the floor minus 1.4" (ball-centre offset), inches. */
-        public static double cameraHeightIn = 14.5;
+        public static double cameraHeightIn = 8;
         /** Downward pitch of the optical axis from horizontal, degrees. This robot's ground Limelight sits at 60. */
         public static double cameraPitchDownDeg = 60;
         /** Forward distance from robot centre to the lens, inches. */
-        public static double forwardOffsetIn = 6;
+        public static double forwardOffsetIn = 8.5;
         /** Left distance from robot centre to the lens, inches (0 if centred). */
         public static double lateralLeftIn = 0;
         public static double minGroundDistIn = 4;
@@ -88,7 +88,7 @@ public class GroundPollenFinder extends Mechanism {
         try {
             limelight = runtime.hardwareMap.get(Limelight3A.class, LimelightTune.limelightName);
             limelight.stop();
-            limelight.pipelineSwitch(Math.max(0, LimelightTune.pipelineIndex));
+            limelight.pipelineSwitch(LimelightTune.pipelineIndex);
             limelight.setPollRateHz(Math.max(1, LimelightTune.pollRateHz));
             limelight.start();
             limelight.reloadPipeline();

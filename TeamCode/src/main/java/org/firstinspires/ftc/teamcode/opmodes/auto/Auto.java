@@ -108,7 +108,7 @@ public abstract class Auto extends RobotOpMode {
          * robot CENTRES stay at least this far outside the frame footprint on every dynamic drive
          * (chase, hive relocation, park), detouring around the alliance-side face when needed.
          */
-        public static double hiveClearanceIn = 12;
+        public static double hiveClearanceIn = 14.3;
         // --- BIOBUZZ G407: never CONTROL more than 4 scoring elements ---
         public static int maxPossession = 4;
         /** Pre-loads contacting the robot at start (Manual G304.G: exactly 4). Software estimate only: no ball sensor in code. */
