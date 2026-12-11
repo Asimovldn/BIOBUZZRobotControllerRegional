@@ -576,6 +576,10 @@ public abstract class Auto extends RobotOpMode {
         final AtomicInteger arrivals = new AtomicInteger();
         final AtomicInteger budget = new AtomicInteger();
         final AtomicBoolean following = new AtomicBoolean();
+        final AtomicBoolean blocked = new AtomicBoolean();
+        final AtomicInteger stillCount = new AtomicInteger();
+        final java.util.concurrent.atomic.AtomicReference<Pose> targetBall =
+                new java.util.concurrent.atomic.AtomicReference<>();
 
         return Command.build()
                 .setStart(() -> {
@@ -585,6 +589,9 @@ public abstract class Auto extends RobotOpMode {
                     arrivals.set(0);
                     budget.set(Math.min(AutoTune.pollenMaxTargets, possessionHeadroom()));
                     following.set(false);
+                    blocked.set(false);
+                    stillCount.set(0);
+                    targetBall.set(null);
                     intake.setThrottle(1);
                 })
                 .setExecute(() -> {
@@ -599,9 +606,21 @@ public abstract class Auto extends RobotOpMode {
                     if (follower.isBusy()) return;
 
                     if (following.getAndSet(false)) {
-                        arrivals.incrementAndGet();
-                        arrivalsOut.incrementAndGet();
-                        estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
+                        // Only count a pickup if that ball is actually gone now. Arriving at a
+                        // projected/clamped stop does not mean the ball was picked (e.g. it sits
+                        // under the hive frame past the obstacle edge): count it and the loop
+                        // would chase the same phantom ball forever.
+                        Pose tb = targetBall.get();
+                        Pose nowNearest = pollenFinder.nearest();
+                        boolean stillThere = tb != null && nowNearest != null
+                                && Math.hypot(nowNearest.x() - tb.x(), nowNearest.y() - tb.y()) < 3;
+                        if (stillThere) {
+                            blocked.set(true);
+                        } else {
+                            arrivals.incrementAndGet();
+                            arrivalsOut.incrementAndGet();
+                            estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
+                        }
                     }
 
                     Pose ball = pollenFinder.nearest();
@@ -625,12 +644,20 @@ public abstract class Auto extends RobotOpMode {
                         // to the obstacle edge and the path detours around the frame if needed.
                         follower.follow(pathTo(cur, stop));
                         following.set(true);
+                        stillCount.set(0);
+                        targetBall.set(ball);
+                    } else if (stillCount.incrementAndGet() > 25) {
+                        // Already at the (possibly clamped) stop and the ball is still just
+                        // sitting there: unreachable from here, give up this stop instead of
+                        // spinning until the chase timeout.
+                        blocked.set(true);
                     }
                 })
                 .setDone(() -> {
                     double elapsedMs = (System.nanoTime() - startNs.get()) * 1e-6;
                     double unseenMs = (System.nanoTime() - lastSeenNs.get()) * 1e-6;
-                    return elapsedMs >= AutoTune.pollenChaseTimeoutMs
+                    return blocked.get()
+                            || elapsedMs >= AutoTune.pollenChaseTimeoutMs
                             || arrivals.get() >= budget.get()
                             || (unseenMs >= AutoTune.pollenNoSeeGiveUpMs && !follower.isBusy())
                             || pollenFinder == null || !pollenFinder.isReady();
@@ -707,16 +734,22 @@ public abstract class Auto extends RobotOpMode {
      * no pollen under it (spills/leftovers are elsewhere), so stops are tried in order and
      * empty ones are left quickly via the no-see give-up.
      */
+    private boolean finderReady() {
+        return pollenFinder != null && pollenFinder.isReady();
+    }
+
     protected Command pollenSweep(AtomicInteger arrivals, AtomicBoolean seen) {
         return sequential(
                 chasePollens(arrivals, seen),
-                onlyIf(() -> AutoTune.pollenRelocateEnabled && possessionHeadroom() > 0,
+                // Relocating only makes sense with a working finder: with a blind/misconfigured
+                // Limelight this used to tour hive -> garden doing nothing at every stop.
+                onlyIf(() -> AutoTune.pollenRelocateEnabled && finderReady() && possessionHeadroom() > 0,
                         driveToOtherHiveSearch()),
-                onlyIf(() -> AutoTune.pollenRelocateEnabled && possessionHeadroom() > 0,
+                onlyIf(() -> AutoTune.pollenRelocateEnabled && finderReady() && possessionHeadroom() > 0,
                         chasePollens(arrivals, seen)),
-                onlyIf(() -> AutoTune.pollenSearchGarden && possessionHeadroom() > 0,
+                onlyIf(() -> AutoTune.pollenSearchGarden && finderReady() && possessionHeadroom() > 0,
                         driveToSearchPose(() -> paths == null ? null : paths.gardenPose)),
-                onlyIf(() -> AutoTune.pollenSearchGarden && possessionHeadroom() > 0,
+                onlyIf(() -> AutoTune.pollenSearchGarden && finderReady() && possessionHeadroom() > 0,
                         chasePollens(arrivals, seen))
         );
     }
@@ -759,18 +792,35 @@ public abstract class Auto extends RobotOpMode {
         final AtomicBoolean seen = new AtomicBoolean();
         final AtomicInteger sweepStart = new AtomicInteger();
         final AtomicBoolean sweepProgressed = new AtomicBoolean(true);
+        final AtomicBoolean loopDone = new AtomicBoolean(false);
+        final AtomicInteger drySweeps = new AtomicInteger();
 
         List<Command> blocks = new ArrayList<>();
         for (int i = 0; i < Math.max(1, AutoTune.tipLoopMaxBlocks); i++) {
             blocks.add(onlyIf(
-                    () -> sweepProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls,
+                    () -> !loopDone.get()
+                            && (sweepProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls),
                     sequential(
                             instant(() -> {
                                 sweepStart.set(arrivals.get());
                                 sweepProgressed.set(false);
+                                seen.set(false);
                             }),
                             pollenSweep(arrivals, seen),
-                            instant(() -> sweepProgressed.set(arrivals.get() > sweepStart.get())),
+                            instant(() -> {
+                                boolean gotNew = arrivals.get() > sweepStart.get();
+                                sweepProgressed.set(gotNew);
+                                if (!seen.get()) {
+                                    // Finder saw nothing at any stop: touring again is pointless.
+                                    loopDone.set(true);
+                                } else if (!gotNew && drySweeps.incrementAndGet() >= 2) {
+                                    // Seen but never collected (unreachable projections/spills):
+                                    // one retry is enough, then stop alternating stops.
+                                    loopDone.set(true);
+                                } else if (gotNew) {
+                                    drySweeps.set(0);
+                                }
+                            }),
                             onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls, shootTipBlock())
                     )));
         }
