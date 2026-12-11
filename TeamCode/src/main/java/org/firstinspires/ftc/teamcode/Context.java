@@ -89,6 +89,12 @@ public class Context {
 
         public Context ctx;
 
+        /** The other hive opening: "Audience" <-> "Scoring". Used when the hive is tipped (see HiveCamera). */
+        public static String opposite(String location) {
+            if (location == null) return null;
+            return compare(location, "Audience") ? "Scoring" : "Audience";
+        }
+
         public HiveLocations(Context ctx) {
             this.ctx = ctx;
         }

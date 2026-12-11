@@ -1,0 +1,351 @@
+package org.firstinspires.ftc.teamcode.systems.vision;
+
+import com.acmerobotics.dashboard.config.Config;
+import com.pedropathing.math.Pose;
+import org.firstinspires.ftc.robotcore.external.hardware.camera.WebcamName;
+import org.firstinspires.ftc.robotcore.external.navigation.AngleUnit;
+import org.firstinspires.ftc.robotcore.external.navigation.DistanceUnit;
+import com.qualcomm.robotcore.util.ElapsedTime;
+
+import org.firstinspires.ftc.teamcode.Context;
+import org.firstinspires.ftc.teamcode.systems.hardware.core.Mechanism;
+import org.firstinspires.ftc.vision.VisionPortal;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
+import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
+
+import java.util.List;
+
+/**
+ * Webcam AprilTag watcher for the hive.
+ *
+ * <p>Implements the Hive Tags rules (hivevisionftc.github.io/HiveVisionDocs/hivetags):
+ * a cluster is <b>scorable</b> when its name matches the alliance (R/B) and its roll is within
+ * the roll limit (upside-down cells are dropped). The <b>tip check</b> reads the nearest hive
+ * cell's {@code pitch}: the cluster sits on the underside of a cell, so pitch moves when the
+ * cell tips. {@code tipped = |pitch - baseline| > threshold}, where the baseline is the pitch
+ * with a cell upright/at rest (calibrate with {@code VisionTest} Y, threshold default 25&deg;).
+ *
+ * <p>Missing/misnamed webcam never crashes an OpMode: the watcher disables itself and reports
+ * {@link #status()} instead. All names/thresholds are Dashboard-tunable ({@code @Config}).
+ */
+public class HiveCamera extends Mechanism {
+
+    @Config
+    public static class Tune {
+        public static boolean enabled = true;
+        /** Exact RC configuration name of the webcam. */
+        public static String webcamName = "Webcam 1";
+        /** Hive tag id range (Context.TagFamilies: four clusters of 4, ids 30-45). */
+        public static int minHiveTagId = 30;
+        public static int maxHiveTagId = 45;
+        /** Accept any tag-cluster detection (the hive clusters ship as clusters in SDK 12). */
+        public static boolean acceptAnyCluster = true;
+        /** If non-empty, a cluster is only accepted when its library name contains this (case-insensitive). */
+        public static String hiveClusterContains = "";
+        /** Pitch (deg) of the nearest cell with the hive upright/at rest. Calibrate on the robot (VisionTest Y). */
+        public static double baselinePitchDeg = 0;
+        /** Lock the baseline from the first hive sighting of the OpMode (hive is upright at match start). */
+        public static boolean autoCalibrateBaseline = true;
+        /** Set by a manual calibrate (VisionTest Y); auto-calibration never overwrites a manual baseline. */
+        public static boolean baselineLockedByUser = false;
+        /** |pitch - baseline| beyond this (deg) counts as tipped. Hive Tags default: 25. */
+        public static double tippedThresholdDeg = 25;
+        /** Scorable requires |roll| within this (deg); cells outside it are upside down. Hive Tags default: 90. */
+        public static double maxScorableRollDeg = 90;
+        /** Scorable requires the cluster name to match the alliance letter (R/B), per Hive Tags. */
+        public static boolean allianceScorable = true;
+        /** Consecutive tipped frames required before the tipped state latches for the rest of the match. */
+        public static int confirmFrames = 5;
+        /** AprilTag decimation: 1 = best range/slowest, 3 = default/fastest. */
+        public static int decimation = 2;
+        // Webcam extrinsics from robot centre, inches/degrees. Only used for the tag-derived aim
+        // point (AutoTune.tippedAimMode == 1); the tipped yes/no decision does not need them.
+        public static double camForwardIn = 0;
+        public static double camLeftIn = 0;
+        /** Optical-axis yaw from robot forward, degrees. Positive = turned right (clockwise). */
+        public static double camYawRightDeg = 0;
+    }
+
+    private AprilTagProcessor processor;
+    private VisionPortal portal;
+
+    private boolean ready = false;
+    private String status = "not initialised";
+    private boolean tippedLatched = false;
+    private boolean tippedFrame = false;
+    private int tippedStreak = 0;
+    // Debounced current state + tip-event counting (a tip can happen back and forth:
+    // pitch deviates from baseline, then returns to it on the next tip).
+    private boolean confirmedTippedState = false;
+    private boolean tipStateInitialized = false;
+    private boolean lastRawTipped = false;
+    private int rawStreak = 0;
+    private int tipCount = 0;
+    private boolean baselineLockedThisRun = false;
+    private int visibleHiveTags = 0;
+    private int seenTagId = -1;
+    private double lastTiltDeg = Double.NaN;
+    private double bestPitch = Double.NaN;
+    private double bestRoll = Double.NaN;
+    private double bestRange = Double.NaN;
+    private String lastClusterName = "";
+    private Pose tagAimPose = null;
+    private Pose scorableAimPose = null;
+    private boolean scorableFrame = false;
+    private long lastSeenNs = 0;
+    private final ElapsedTime seenTimer = new ElapsedTime();
+    private final ElapsedTime scorableTimer = new ElapsedTime();
+
+    @Override
+    public void setup() {
+        if (!Tune.enabled) {
+            status = "disabled in Dashboard (HiveCamera.Tune.enabled)";
+            return;
+        }
+        try {
+            processor = new AprilTagProcessor.Builder()
+                    .setOutputUnits(DistanceUnit.INCH, AngleUnit.DEGREES)
+                    .build();
+            processor.setDecimation(Math.max(1, Math.min(3, Tune.decimation)));
+            portal = new VisionPortal.Builder()
+                    .setCamera(runtime.hardwareMap.get(WebcamName.class, Tune.webcamName))
+                    .addProcessor(processor)
+                    .build();
+            ready = true;
+            status = "ok (" + Tune.webcamName + ")";
+            seenTimer.reset();
+        } catch (Exception e) {
+            ready = false;
+            status = "webcam '" + Tune.webcamName + "' unavailable: " + e.getMessage();
+            closePortal();
+        }
+    }
+
+    @Override
+    public void periodic() {
+        if (!ready || processor == null) return;
+
+        try {
+            List<AprilTagDetection> detections = processor.getDetections();
+            visibleHiveTags = 0;
+            tippedFrame = false;
+            scorableFrame = false;
+
+            AprilTagDetection best = null;
+            AprilTagDetection bestScorable = null;
+            double bestTilt = Double.NaN;
+            lastClusterName = "";
+
+            for (AprilTagDetection d : detections) {
+                if (d == null || d.ftcPose == null) continue;
+
+                boolean hiveTag;
+                if (d instanceof AprilTagSingleDetection) {
+                    int id = ((AprilTagSingleDetection) d).id;
+                    hiveTag = id >= Tune.minHiveTagId && id <= Tune.maxHiveTagId;
+                } else if (d instanceof AprilTagClusterDetection) {
+                    AprilTagClusterDetection c = (AprilTagClusterDetection) d;
+                    String name = c.metadata == null ? "" : String.valueOf(c.metadata.name);
+                    lastClusterName = name;
+                    hiveTag = Tune.acceptAnyCluster
+                            || (Tune.hiveClusterContains != null && !Tune.hiveClusterContains.isEmpty()
+                                    && name.toLowerCase().contains(Tune.hiveClusterContains.toLowerCase()));
+                } else {
+                    hiveTag = false;
+                }
+                if (!hiveTag) continue;
+
+                visibleHiveTags++;
+                double tilt = Math.hypot(d.ftcPose.pitch, d.ftcPose.roll);
+                if (best == null || d.ftcPose.range < best.ftcPose.range) {
+                    best = d;
+                    bestTilt = tilt;
+                }
+                if (isScorable(d) && (bestScorable == null || d.ftcPose.range < bestScorable.ftcPose.range)) {
+                    bestScorable = d;
+                }
+            }
+
+            if (best == null) {
+                tippedStreak = 0;
+                return;
+            }
+
+            lastSeenNs = System.nanoTime();
+            seenTimer.reset();
+            lastTiltDeg = bestTilt;
+            bestPitch = best.ftcPose.pitch;
+            bestRoll = best.ftcPose.roll;
+            bestRange = best.ftcPose.range;
+            seenTagId = best instanceof AprilTagSingleDetection
+                    ? ((AprilTagSingleDetection) best).id : -2;
+
+            // Lock the upright baseline from the first sighting unless the user calibrated one.
+            if (Tune.autoCalibrateBaseline && !Tune.baselineLockedByUser && !baselineLockedThisRun) {
+                Tune.baselinePitchDeg = best.ftcPose.pitch;
+                baselineLockedThisRun = true;
+            }
+
+            // Hive Tags tip check: nearest cell's pitch vs the upright baseline.
+            tippedFrame = Math.abs(best.ftcPose.pitch - Tune.baselinePitchDeg) > Tune.tippedThresholdDeg;
+            if (tippedFrame) {
+                tippedStreak++;
+                if (tippedStreak >= Math.max(1, Tune.confirmFrames)) tippedLatched = true;
+            } else {
+                tippedStreak = 0;
+            }
+
+            // Debounce both directions; a confirmed state flip is one tip event.
+            if (tippedFrame == lastRawTipped) {
+                rawStreak++;
+            } else {
+                lastRawTipped = tippedFrame;
+                rawStreak = 1;
+            }
+            if (rawStreak >= Math.max(1, Tune.confirmFrames)) {
+                if (!tipStateInitialized) {
+                    tipStateInitialized = true;
+                    confirmedTippedState = tippedFrame;
+                } else if (tippedFrame != confirmedTippedState) {
+                    confirmedTippedState = tippedFrame;
+                    tipCount++;
+                    tippedLatched = true;
+                }
+            }
+
+            tagAimPose = toFieldAim(best);
+            if (bestScorable != null) {
+                scorableFrame = true;
+                scorableAimPose = toFieldAim(bestScorable);
+                scorableTimer.reset();
+            }
+        } catch (Exception e) {
+            status = "detection error: " + e.getMessage();
+        }
+    }
+
+    /**
+     * Hive Tags scorable rule: roll within the limit, and (clusters) name starts with the
+     * alliance letter R/B. Singles without a usable name fall back to the alliance tag families.
+     */
+    private boolean isScorable(AprilTagDetection d) {
+        if (d.ftcPose == null) return false;
+        if (Math.abs(d.ftcPose.roll) > Tune.maxScorableRollDeg) return false;
+        if (!Tune.allianceScorable || runtime == null || runtime.GlobalAlliance == null) return true;
+
+        String name = "";
+        try {
+            if (d instanceof AprilTagSingleDetection && ((AprilTagSingleDetection) d).metadata != null) {
+                name = String.valueOf(((AprilTagSingleDetection) d).metadata.name);
+            } else if (d instanceof AprilTagClusterDetection && ((AprilTagClusterDetection) d).metadata != null) {
+                name = String.valueOf(((AprilTagClusterDetection) d).metadata.name);
+            }
+        } catch (Exception ignored) {
+        }
+        name = name.trim();
+        if (!name.isEmpty()) {
+            char c = Character.toUpperCase(name.charAt(0));
+            return runtime.GlobalAlliance == Context.Alliance.RED ? c == 'R' : c == 'B';
+        }
+        if (d instanceof AprilTagSingleDetection) {
+            int id = ((AprilTagSingleDetection) d).id;
+            for (String loc : new String[]{"Audience", "Scoring"}) {
+                for (int gid : Context.TagFamilies.get(runtime.GlobalAlliance, loc)) {
+                    if (gid == id) return true;
+                }
+            }
+            return false;
+        }
+        return true; // cluster with no name metadata: roll rule already passed
+    }
+
+    /** Sets the upright pitch baseline from the nearest cell right now (VisionTest Y). False when nothing is seen. */
+    public boolean calibrateBaseline() {
+        if (Double.isNaN(bestPitch)) return false;
+        Tune.baselinePitchDeg = bestPitch;
+        Tune.baselineLockedByUser = true;
+        baselineLockedThisRun = true;
+        return true;
+    }
+
+    /** Debounced current state: true while the nearest cell's pitch is off-baseline (odd number of tips from upright). */
+    public boolean isTippedNow() { return tipStateInitialized && confirmedTippedState; }
+
+    /** Confirmed tip events this OpMode (each stable-state flip counts once). */
+    public int getTipCount() { return tipCount; }
+
+    public boolean isTipStateInitialized() { return tipStateInitialized; }
+
+    /** |nearest pitch - baseline| in degrees, NaN when nothing is seen. */
+    public double getPitchDeviationDeg() {
+        if (Double.isNaN(bestPitch)) return Double.NaN;
+        return Math.abs(bestPitch - Tune.baselinePitchDeg);
+    }
+
+    public boolean isScorableFrame() { return scorableFrame; }
+
+    /** Camera-frame tag pose -> field XY aim point using odometry + tuned extrinsics. Experimental: only used in tag-aim mode. */
+    private Pose toFieldAim(AprilTagDetection d) {
+        Pose robot = robotPose();
+        if (robot == null || d.ftcPose == null) return null;
+
+        double h = robot.heading();
+        double fx = Math.cos(h), fy = Math.sin(h);          // robot forward (Pedro, CCW+)
+        double lx = -Math.sin(h), ly = Math.cos(h);         // robot left
+        double camYaw = h - Math.toRadians(Tune.camYawRightDeg); // right turn = clockwise = heading decreases
+
+        double camX = robot.x() + Tune.camForwardIn * fx + Tune.camLeftIn * lx;
+        double camY = robot.y() + Tune.camForwardIn * fy + Tune.camLeftIn * ly;
+
+        // ftcPose: x = right, y = forward (camera frame, inches)
+        double right = d.ftcPose.x;
+        double fwd = d.ftcPose.y;
+        double tagX = camX + fwd * Math.cos(camYaw) + right * Math.sin(camYaw);
+        double tagY = camY + fwd * Math.sin(camYaw) - right * Math.cos(camYaw);
+
+        return new Pose(tagX, tagY, h);
+    }
+
+    private Pose robotPose() {
+        if (runtime == null) return null;
+        if (runtime.follower != null) return runtime.follower.pose();
+        return runtime.pose;
+    }
+
+    public boolean isReady() { return ready; }
+    public String status() { return status; }
+
+    /** Latched: once confirmed tipped, stays tipped for the rest of the OpMode (a hive does not un-tip itself). */
+    public boolean isTippedConfirmed() { return tippedLatched; }
+    public boolean isTippedFrame() { return tippedFrame; }
+    public int getTippedStreak() { return tippedStreak; }
+
+    /** Tilt of the closest hive tag this frame (deg from vertical), NaN when nothing is seen. */
+    public double getLastTiltDeg() { return lastTiltDeg; }
+    public double getBestPitch() { return bestPitch; }
+    public double getBestRoll() { return bestRoll; }
+    public double getBestRange() { return bestRange; }
+    public int getVisibleHiveTags() { return visibleHiveTags; }
+    /** Tag id of the closest hive tag; -2 for a cluster origin, -1 when nothing is seen. */
+    public int getSeenTagId() { return seenTagId; }
+    public String getLastClusterName() { return lastClusterName; }
+
+    /** Last tag-derived aim point (scorable cell preferred), or null if stale (>1.5 s). */
+    public Pose aimPose() {
+        if (scorableAimPose != null && scorableTimer.seconds() <= 1.5) return scorableAimPose;
+        if (tagAimPose == null || seenTimer.seconds() > 1.5) return null;
+        return tagAimPose;
+    }
+
+    public void closePortal() {
+        try {
+            if (portal != null) portal.close();
+        } catch (Exception ignored) {
+        }
+        portal = null;
+        processor = null;
+        ready = false;
+    }
+}

@@ -16,9 +16,12 @@ import org.firstinspires.ftc.teamcode.systems.hardware.Intake;
 import org.firstinspires.ftc.teamcode.systems.hardware.Shooter;
 import org.firstinspires.ftc.teamcode.systems.hardware.Turret;
 import org.firstinspires.ftc.teamcode.systems.hardware.core.Mechanism;
+import org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder;
+import org.firstinspires.ftc.teamcode.systems.vision.HiveCamera;
 import org.firstinspires.ftc.teamcode.util.LazyDrive;
 import org.firstinspires.ftc.teamcode.util.Util;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -28,6 +31,10 @@ public class RobotOpMode extends OpMode {
     public Shooter shooter;
     public Intake intake;
     public Ramp ramp;
+    /** Webcam AprilTag watcher (hive tipped?). Self-disables when the webcam is missing/misnamed. */
+    public HiveCamera hiveCamera;
+    /** Ground Limelight + Hive Vision pollen finder. Self-disables when missing/misconfigured. */
+    public GroundPollenFinder pollenFinder;
     public Context.Alliance alliance;
 
     /** DO NOT EDIT, runtime is managed by RobotOpMode Context. Do not override */
@@ -62,6 +69,8 @@ public class RobotOpMode extends OpMode {
         shooter = new Shooter();
         turret = new Turret(runtime);
         ramp = new Ramp();
+        hiveCamera = new HiveCamera();
+        pollenFinder = new GroundPollenFinder();
 
         drivetrain = new LazyDrive();
 
@@ -167,7 +176,21 @@ public class RobotOpMode extends OpMode {
 
     @NonNull
     public List<Mechanism> getMechanisms() {
-        return Arrays.asList(intake, shooter, turret, ramp);
+        List<Mechanism> mechs = new ArrayList<>(Arrays.asList(intake, shooter, turret, ramp));
+        if (hiveCamera != null) mechs.add(hiveCamera);
+        if (pollenFinder != null) mechs.add(pollenFinder);
+        return mechs;
+    }
+
+    @Override
+    public void stop() {
+        closeVision();
+    }
+
+    /** Releases the webcam portal / ground Limelight. Safe to call when vision is disabled. */
+    protected void closeVision() {
+        if (hiveCamera != null) hiveCamera.closePortal();
+        if (pollenFinder != null) pollenFinder.stopLimelight();
     }
 
     /** Equivalent to super, use this to get access to ONLY {@code robotOpMode} methods */

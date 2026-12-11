@@ -54,6 +54,10 @@ public class RedSoloA extends Auto {
 
                 followPath("backupScoring"),
 
+                // Tip loop: sweep for pollen (both hives, then garden) and shoot blocks of
+                // 3-4 at the upward cell until the park reserve cuts it (endgame watcher at 3 s).
+                tipLoopRoutine(),
+
                 parkRoutine(),
                 shoot(AutoTune.finalExtraFeedMs),
                 stopSpinUnlessKept(),

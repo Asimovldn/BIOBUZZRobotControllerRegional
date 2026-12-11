@@ -33,12 +33,17 @@ import org.firstinspires.ftc.teamcode.systems.hardware.core.Mechanism;
 import org.firstinspires.ftc.teamcode.systems.sotm.SOTM;
 import org.firstinspires.ftc.teamcode.systems.sotm.ShotData;
 import org.firstinspires.ftc.teamcode.systems.sotm.ShotSolver;
+import org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder;
+import org.firstinspires.ftc.teamcode.systems.vision.HiveCamera;
 import org.firstinspires.ftc.teamcode.util.LazyDrive;
 import org.firstinspires.ftc.teamcode.util.Util;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BooleanSupplier;
 
@@ -81,6 +86,60 @@ public abstract class Auto extends RobotOpMode {
         public static double turretComfortDeg = 120;
         public static double faceToleranceDeg = 8;
         public static double faceTimeoutMs = 900;
+        // --- Ground Limelight (Hive Vision) pollen chase ---
+        public static boolean pollenChaseEnabled = true;
+        /** Stage only starts with at least this many seconds left (gated() also parks it at parkReserveSec). */
+        public static double pollenMinSecLeft = 9;
+        public static double pollenChaseTimeoutMs = 4000;
+        /** Give up at one search stop when no pollen has been seen for this long (and we are not mid-drive). */
+        public static double pollenNoSeeGiveUpMs = 1200;
+        /** Balls to collect per chase stage before stopping on its own (also capped by possession, below). */
+        public static int pollenMaxTargets = 4;
+        /** Stop this far short of the ball centre so the intake mouth reaches it, inches. */
+        public static double pollenStopShortIn = 6;
+        /** If this hive area has no (more) pollen to fill up, drive to the other hive and search there. */
+        public static boolean pollenRelocateEnabled = true;
+        /** Search pose = other opening offset this far toward our alliance wall, inches. */
+        public static double hiveSearchBackOffIn = 16;
+        /** Search pose = other opening offset this far outward from field centre (y), inches. */
+        public static double hiveSearchOutwardIn = 8;
+        // --- BIOBUZZ G407: never CONTROL more than 4 scoring elements ---
+        public static int maxPossession = 4;
+        /** Pre-loads contacting the robot at start (Manual G304.G: exactly 4). Software estimate only: no ball sensor in code. */
+        public static int startingBalls = 4;
+        /** Extra balls assumed already carried on top of the estimate (raise if pickups happen off-stage). */
+        public static int pollenAssumeCarrying = 0;
+        // --- Webcam hive-tipped extra volley ---
+        public static boolean tippedAimEnabled = true;
+        /** Extra balls fired at the tipped hive (only when the webcam confirms tipped). */
+        public static int tippedExtraBalls = 4;
+        public static double tippedFeedMs = 2800;
+        /** 0 = shoot at the opposite opening, 1 = shoot at the tag-derived aim point (experimental). */
+        public static int tippedAimMode = 0;
+        // --- Endgame: at endgameTriggerSec left, shoot what is left, then park (LOADING ZONE) ---
+        public static boolean endgameEnabled = true;
+        public static double endgameTriggerSec = 3.0;
+        /** Hard cap on the whole endgame shot (spin-up wait + feed), ms, so parking still fits. */
+        public static double endgameShootBudgetMs = 1700;
+        public static double endgameFeedMs = 1500;
+        public static double endgameParkToleranceIn = 4;
+        // --- Tip loop: sweep for pollen, shoot blocks at the upward cell, repeat for more tips ---
+        public static boolean tipLoopEnabled = true;
+        /** Loop stage only starts with at least this many seconds left (park reserve + endgame still protect parking). */
+        public static double tipLoopMinSecLeft = 6.5;
+        /** Sweep/shoot repetitions in the loop (each block can earn another tip). */
+        public static int tipLoopMaxBlocks = 4;
+        /** Minimum carried balls to shoot a block (Manual: enough in the upward cell tips the hive). */
+        public static int tipMinBlockBalls = 3;
+        public static double tipBlockFeedMs = 2400;
+        /** Dry-feed wait inside a block shot: ends the feed this long after the last ball left. */
+        public static double tipBlockDryMs = 500;
+        /** Let a tipped hive settle (spilled elements hit the floor, G409) before sweeping again, ms. */
+        public static double tipSettleMs = 1000;
+        /** Third sweep stop (after both hive areas): the garden pose, where 4 pollen are staged. */
+        public static boolean pollenSearchGarden = true;
+        /** Aim by webcam tip parity during the loop (initial cell flipped once per confirmed tip). */
+        public static boolean tipLoopAimEnabled = true;
     }
 
     protected Operator paths;
@@ -89,6 +148,18 @@ public abstract class Auto extends RobotOpMode {
     protected ShotSolver.Solution shot;
     protected boolean autoSpin = false;
     protected boolean flowerStageDone = false;
+    /** Only true during the tipped-hive extra volley; flips the aim goal (see {@link #aim()}). */
+    protected boolean tippedAimActive = false;
+    /**
+     * Software possession estimate (G407 max 4): starts at the 4 pre-loads, minus balls the
+     * shooter RPM-dip counter saw leave, plus pollens the chase arrived at. There is no ball
+     * sensor in this code, so treat it as a conservative budget, not a measurement.
+     */
+    protected int estimatedBalls = 0;
+    /** Upward-facing cell at match start (RedSoloA/B first volleys aim here; see locationForOpMode). */
+    protected String initialUpCell = "Audience";
+    /** Only true inside a tip-loop block shot; aim follows webcam tip parity (see aim()). */
+    protected boolean tipLoopAimActive = false;
     protected double turretCmd;
 
     private double faceHeading = Double.NaN;
@@ -118,6 +189,8 @@ public abstract class Auto extends RobotOpMode {
         shooter = new Shooter();
         turret = new Turret(runtime);
         ramp = new Ramp();
+        hiveCamera = new HiveCamera();
+        pollenFinder = new GroundPollenFinder();
 
         drivetrain = new LazyDrive();
 
@@ -136,6 +209,8 @@ public abstract class Auto extends RobotOpMode {
         runtime.pose = paths.startPose();
 
         locs = new Context.HiveLocations(runtime);
+        estimatedBalls = Math.max(0, Math.min(AutoTune.maxPossession, AutoTune.startingBalls));
+        initialUpCell = locationForOpMode();
         ShotData.load(sotm.table);
 
         telemetry = new MultipleTelemetry(telemetry, FtcDashboard.getInstance().getTelemetry());
@@ -160,6 +235,8 @@ public abstract class Auto extends RobotOpMode {
         telemetry.addData("Paths", Operator.count());
         telemetry.addData("Shot table", sotm.table.size() + " rows");
         telemetry.addData("Routine built", plan != null);
+        telemetry.addData("Webcam hive", hiveCamera == null ? "null" : hiveCamera.status());
+        telemetry.addData("Ground LL", pollenFinder == null ? "null" : pollenFinder.status());
         telemetry.update();
     }
 
@@ -172,7 +249,18 @@ public abstract class Auto extends RobotOpMode {
 
         getTurret().setMode(Turret.Mode.TRACK);
 
-        if (plan != null) Scheduler.schedule(plan);
+        if (plan != null) {
+            // Endgame safety net: the watcher runs next to the plan. At endgameTriggerSec it
+            // fires, which cuts the plan (onlyIf) and runs shoot-remaining + park instead.
+            // A plan that finishes early is untouched until the trigger, then just dumps leftovers.
+            endgameFired.set(false);
+            if (AutoTune.endgameEnabled) {
+                Scheduler.schedule(onlyIf(() -> !endgameFired.get(), plan));
+                Scheduler.schedule(endgameTrigger());
+            } else {
+                Scheduler.schedule(plan);
+            }
+        }
 
         follower.update();
     }
@@ -196,6 +284,7 @@ public abstract class Auto extends RobotOpMode {
     @Override
     public void stop() {
         Scheduler.reset();
+        closeVision();
 
         if (shooter != null) shooter.brakeNow();
         if (intake != null) intake.setThrottle(0);
@@ -212,6 +301,46 @@ public abstract class Auto extends RobotOpMode {
     /** Points turret and ramp at the current goal and, when {@code autoSpin} is on, sets the flywheel speed. */
     protected void aim() {
         Pose goal = locs.get();
+        String goalLocation = runtime.location;
+
+        // During the tipped-hive extra volley only: aim where the tipped hive actually is.
+        // Normal volleys are never affected, so a false latch cannot flip a regular shot.
+        if (goal != null && tippedAimActive && AutoTune.tippedAimEnabled
+                && hiveCamera != null && hiveCamera.isTippedConfirmed()) {
+            if (AutoTune.tippedAimMode == 1) {
+                Pose tagGoal = hiveCamera.aimPose();
+                // Tag-derived aim is experimental: only trust it on our own side of the
+                // vertical midline (x = 72); otherwise fall through to the flipped opening.
+                if (tagGoal != null && pollenFinder != null
+                        && !pollenFinder.isOnAllianceSide(tagGoal.x(), follower.pose())) {
+                    tagGoal = null;
+                }
+                if (tagGoal != null) goal = tagGoal;
+                else {
+                    goalLocation = Context.HiveLocations.opposite(runtime.location);
+                    Pose flipped = Context.HiveLocations.get(runtime.GlobalAlliance, goalLocation);
+                    if (flipped != null) goal = flipped;
+                }
+            } else {
+                goalLocation = Context.HiveLocations.opposite(runtime.location);
+                Pose flipped = Context.HiveLocations.get(runtime.GlobalAlliance, goalLocation);
+                if (flipped != null) goal = flipped;
+            }
+        }
+
+        // During a tip-loop block shot: aim at the currently upward-facing cell. The webcam
+        // counts confirmed tips all match; each tip swaps which cell points up.
+        if (goal != null && tipLoopAimActive && AutoTune.tipLoopAimEnabled
+                && hiveCamera != null && hiveCamera.isReady()) {
+            String upCell = hiveCamera.getTipCount() % 2 == 0
+                    ? initialUpCell : Context.HiveLocations.opposite(initialUpCell);
+            Pose upGoal = Context.HiveLocations.get(runtime.GlobalAlliance, upCell);
+            if (upGoal != null) {
+                goal = upGoal;
+                goalLocation = upCell;
+            }
+        }
+
         if (goal == null) {
             shot = null;
             return;
@@ -223,9 +352,9 @@ public abstract class Auto extends RobotOpMode {
         // turret.setRangeHit(Math.hypot(goal.x() - pose.x(), goal.y() - pose.y()));
 
         Double vision = turret.consumeVisionAngle();
-        if (vision != null && AutoTune.learnBias) sotm.learnBias(vision, pose, goal, runtime.location);
+        if (vision != null && AutoTune.learnBias) sotm.learnBias(vision, pose, goal, goalLocation);
 
-        ShotSolver.Solution solution = sotm.solve(pose, goal, runtime.location);
+        ShotSolver.Solution solution = sotm.solve(pose, goal, goalLocation);
         shot = solution.valid ? solution : null;
         if (shot == null) return;
 
@@ -401,17 +530,335 @@ public abstract class Auto extends RobotOpMode {
         );
     }
 
+    /** Spare possession capacity right now (G407: max 4 CONTROL), never negative. */
+    protected int possessionHeadroom() {
+        return Math.max(0, AutoTune.maxPossession - estimatedBalls - AutoTune.pollenAssumeCarrying);
+    }
+
+    /**
+     * Ground-Limelight pollen chase at the current spot: intake on, repeatedly drive to the
+     * nearest pollen the Hive Vision finder currently sees (re-planned whenever the follower
+     * is free), stopping {@code pollenStopShortIn} short of the ball centre and facing it.
+     * Ends on timeout, when the possession budget (max 4 - estimate) is filled, or when
+     * nothing has been seen for {@code pollenNoSeeGiveUpMs}. The budget is computed when the
+     * stage starts, so a chase can never take the robot over 4 by its own pickups.
+     * A no-op when the finder is disabled/missing.
+     */
+    protected Command chasePollens() {
+        return chasePollens(new AtomicInteger(), new AtomicBoolean());
+    }
+
+    protected Command chasePollens(AtomicInteger arrivalsOut, AtomicBoolean seenOut) {
+        final AtomicLong startNs = new AtomicLong();
+        final AtomicLong lastSeenNs = new AtomicLong();
+        final AtomicInteger arrivals = new AtomicInteger();
+        final AtomicInteger budget = new AtomicInteger();
+        final AtomicBoolean following = new AtomicBoolean();
+
+        return Command.build()
+                .setStart(() -> {
+                    long now = System.nanoTime();
+                    startNs.set(now);
+                    lastSeenNs.set(now);
+                    arrivals.set(0);
+                    budget.set(Math.min(AutoTune.pollenMaxTargets, possessionHeadroom()));
+                    following.set(false);
+                    intake.setThrottle(1);
+                })
+                .setExecute(() -> {
+                    intake.setThrottle(1);
+                    if (pollenFinder == null || !pollenFinder.isReady()) return;
+
+                    if (pollenFinder.hasPollen()) {
+                        lastSeenNs.set(System.nanoTime());
+                        seenOut.set(true);
+                    }
+
+                    if (follower.isBusy()) return;
+
+                    if (following.getAndSet(false)) {
+                        arrivals.incrementAndGet();
+                        arrivalsOut.incrementAndGet();
+                        estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
+                    }
+
+                    Pose ball = pollenFinder.nearest();
+                    if (ball == null) return;
+
+                    Pose cur = follower.pose();
+
+                    // Rule: never cross the middle line. The finder already filters by side;
+                    // this re-checks the actual target so a stale pose cannot send us across.
+                    if (!pollenFinder.isOnRobotSide(ball.x(), ball.y(), cur)) return;
+                    double dx = ball.x() - cur.x();
+                    double dy = ball.y() - cur.y();
+                    double bearing = Math.atan2(dy, dx);
+                    Pose stop = new Pose(
+                            ball.x() - Math.cos(bearing) * AutoTune.pollenStopShortIn,
+                            ball.y() - Math.sin(bearing) * AutoTune.pollenStopShortIn,
+                            bearing);
+
+                    if (Math.hypot(stop.x() - cur.x(), stop.y() - cur.y()) > 2) {
+                        follower.follow(line(cur, stop).linear(cur, stop));
+                        following.set(true);
+                    }
+                })
+                .setDone(() -> {
+                    double elapsedMs = (System.nanoTime() - startNs.get()) * 1e-6;
+                    double unseenMs = (System.nanoTime() - lastSeenNs.get()) * 1e-6;
+                    return elapsedMs >= AutoTune.pollenChaseTimeoutMs
+                            || arrivals.get() >= budget.get()
+                            || (unseenMs >= AutoTune.pollenNoSeeGiveUpMs && !follower.isBusy())
+                            || pollenFinder == null || !pollenFinder.isReady();
+                })
+                .setEnd(c -> {
+                    intake.setThrottle(0);
+                    follower.hold(follower.pose());
+                });
+    }
+
+    /** Search pose in front of the other hive opening (same alliance side of the x=72 midline). */
+    protected Pose otherHiveSearchPose() {
+        Pose goal = Context.HiveLocations.get(runtime.GlobalAlliance,
+                Context.HiveLocations.opposite(runtime.location));
+        if (goal == null) return null;
+
+        double side = runtime.GlobalAlliance == Context.Alliance.BLUE ? 1 : -1;
+        double x = goal.x() + side * AutoTune.hiveSearchBackOffIn;
+        double y = goal.y() + (goal.y() < 72 ? -1 : 1) * AutoTune.hiveSearchOutwardIn;
+        double heading = Math.atan2(goal.y() - y, goal.x() - x);
+        return new Pose(x, y, heading);
+    }
+
+    /** Drives to {@link #otherHiveSearchPose()}, computed when it runs. */
+    protected Command driveToOtherHiveSearch() {
+        return driveToSearchPose(this::otherHiveSearchPose);
+    }
+
+    /** Dynamic drive to a pose supplied at execution time. Refuses targets across the x=72 midline. */
+    protected Command driveToSearchPose(java.util.function.Supplier<Pose> targetSupplier) {
+        final AtomicLong startNs = new AtomicLong();
+        final java.util.concurrent.atomic.AtomicReference<Pose> target =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        return Command.build()
+                .setStart(() -> {
+                    startNs.set(System.nanoTime());
+                    Pose search = targetSupplier.get();
+                    Pose cur = follower.pose();
+                    // x-midline rule applies to every search pose too; refuse rather than cross.
+                    if (search == null || pollenFinder == null
+                            || !pollenFinder.isOnAllianceSide(search.x(), cur)) {
+                        target.set(null);
+                        return;
+                    }
+                    target.set(search);
+                    if (Math.hypot(search.x() - cur.x(), search.y() - cur.y())
+                            > AutoTune.handoffToleranceIn) {
+                        follower.follow(line(cur, search).linear(cur, search));
+                    }
+                })
+                .setExecute(() -> { })
+                .setDone(() -> {
+                    Pose search = target.get();
+                    if (search == null) return true;
+                    double elapsedMs = (System.nanoTime() - startNs.get()) * 1e-6;
+                    return elapsedMs >= AutoTune.longPathTimeoutMs
+                            || (elapsedMs > 150 && (!follower.isBusy()
+                                    || atPose(search, AutoTune.handoffToleranceIn)));
+                })
+                .setEnd(c -> {
+                    Pose search = target.get();
+                    follower.hold(search != null ? search : follower.pose());
+                });
+    }
+
+    /**
+     * One pollen sweep: chase at the current spot, then (while there is possession headroom)
+     * relocate to the other hive area and chase again, then the garden. A hive area may have
+     * no pollen under it (spills/leftovers are elsewhere), so stops are tried in order and
+     * empty ones are left quickly via the no-see give-up.
+     */
+    protected Command pollenSweep(AtomicInteger arrivals, AtomicBoolean seen) {
+        return sequential(
+                chasePollens(arrivals, seen),
+                onlyIf(() -> AutoTune.pollenRelocateEnabled && possessionHeadroom() > 0,
+                        driveToOtherHiveSearch()),
+                onlyIf(() -> AutoTune.pollenRelocateEnabled && possessionHeadroom() > 0,
+                        chasePollens(arrivals, seen)),
+                onlyIf(() -> AutoTune.pollenSearchGarden && possessionHeadroom() > 0,
+                        driveToSearchPose(() -> paths == null ? null : paths.gardenPose)),
+                onlyIf(() -> AutoTune.pollenSearchGarden && possessionHeadroom() > 0,
+                        chasePollens(arrivals, seen))
+        );
+    }
+
+    /** Gated single pollen sweep for routines: only runs while enabled, with time to spare. */
+    protected Command chasePollensRoutine() {
+        final AtomicInteger arrivals = new AtomicInteger();
+        final AtomicBoolean seen = new AtomicBoolean();
+
+        return gated(AutoTune.pollenMinSecLeft,
+                onlyIf(() -> AutoTune.pollenChaseEnabled, pollenSweep(arrivals, seen)),
+                () -> { });
+    }
+
+    /** One tip-loop block: shoot the carried balls (3-4) at the upward cell, then let the hive settle. */
+    protected Command shootTipBlock() {
+        return sequential(
+                instant(() -> {
+                    tipLoopAimActive = true;
+                    ramp.set(ramp.on());
+                }),
+                spin(true),
+                shoot(AutoTune.tipBlockFeedMs, AutoTune.maxPossession, AutoTune.tipBlockDryMs),
+                instant(() -> tipLoopAimActive = false),
+                waitMs(AutoTune.tipSettleMs),
+                stopSpinUnlessKept()
+        );
+    }
+
+    /**
+     * Tip loop for the tail of auto: repeatedly sweep for pollen (both hive areas, then garden),
+     * and whenever the robot carries at least {@code tipMinBlockBalls}, shoot a block at the
+     * upward-facing cell. The webcam counts confirmed tips, so aim follows the cell that is
+     * actually up. Stops when a whole sweep finds nothing new and there is no block to shoot,
+     * when the loop budget runs out, or when the park reserve / endgame watcher cuts it.
+     * This is how auto keeps earning tips (3-4) after the fixed flower/garden route (2 max).
+     */
+    protected Command tipLoopRoutine() {
+        final AtomicInteger arrivals = new AtomicInteger();
+        final AtomicBoolean seen = new AtomicBoolean();
+        final AtomicInteger sweepStart = new AtomicInteger();
+        final AtomicBoolean sweepProgressed = new AtomicBoolean(true);
+
+        List<Command> blocks = new ArrayList<>();
+        for (int i = 0; i < Math.max(1, AutoTune.tipLoopMaxBlocks); i++) {
+            blocks.add(onlyIf(
+                    () -> sweepProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls,
+                    sequential(
+                            instant(() -> {
+                                sweepStart.set(arrivals.get());
+                                sweepProgressed.set(false);
+                            }),
+                            pollenSweep(arrivals, seen),
+                            instant(() -> sweepProgressed.set(arrivals.get() > sweepStart.get())),
+                            onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls, shootTipBlock())
+                    )));
+        }
+
+        return gated(AutoTune.tipLoopMinSecLeft,
+                onlyIf(() -> AutoTune.tipLoopEnabled && AutoTune.pollenChaseEnabled,
+                        sequential(blocks.toArray(new Command[0]))),
+                () -> { });
+    }
+
+    // --- Endgame (last 3 s): shoot what is left, then park ---
+
+    private final AtomicBoolean endgameFired = new AtomicBoolean(false);
+
+    /** Watcher scheduled next to the plan: fires at {@code endgameTriggerSec}, stops the plan, then runs {@link #endgameRoutine()}. */
+    protected Command endgameTrigger() {
+        return sequential(
+                waitUntil(() -> secondsLeft() <= AutoTune.endgameTriggerSec),
+                instant(() -> {
+                    endgameFired.set(true);
+                    intake.setThrottle(0);
+                    follower.hold(follower.pose());
+                }),
+                endgameRoutine()
+        );
+    }
+
+    /** Shoot every remaining ball (up to the 4-possession cap, time-boxed), then drive to park. */
+    protected Command endgameRoutine() {
+        return sequential(
+                instant(() -> {
+                    tippedAimActive = false;
+                    ramp.set(ramp.on());
+                }),
+                spin(true),
+                race(
+                        shoot(AutoTune.endgameFeedMs, AutoTune.maxPossession),
+                        waitMs(AutoTune.endgameShootBudgetMs)
+                ),
+                stopSpin(),
+                driveToParkPose(),
+                finishRoutine()
+        );
+    }
+
+    /** Dynamic drive from wherever we are to the park pose (LOADING ZONE), computed when it runs. */
+    protected Command driveToParkPose() {
+        final AtomicLong startNs = new AtomicLong();
+        final java.util.concurrent.atomic.AtomicReference<Pose> park =
+                new java.util.concurrent.atomic.AtomicReference<>();
+
+        return Command.build()
+                .setStart(() -> {
+                    startNs.set(System.nanoTime());
+                    Pose target = paths == null ? null : paths.parkPoseA;
+                    park.set(target);
+                    if (target == null) return;
+                    Pose cur = follower.pose();
+                    if (Math.hypot(target.x() - cur.x(), target.y() - cur.y())
+                            > AutoTune.endgameParkToleranceIn) {
+                        follower.follow(line(cur, target).linear(cur, target));
+                    }
+                })
+                .setExecute(() -> { })
+                .setDone(() -> {
+                    Pose target = park.get();
+                    if (target == null) return true;
+                    double elapsedMs = (System.nanoTime() - startNs.get()) * 1e-6;
+                    return secondsLeft() <= 0.05
+                            || (elapsedMs > 150 && (!follower.isBusy()
+                                    || atPose(target, AutoTune.endgameParkToleranceIn)));
+                })
+                .setEnd(c -> {
+                    Pose target = park.get();
+                    if (target != null) follower.hold(target);
+                });
+    }
+
+    /** True only when the webcam has confirmed (latched) that the hive is tipped. */
+    protected boolean hiveTipped() {
+        return hiveCamera != null && hiveCamera.isTippedConfirmed();
+    }
+
+    /**
+     * Extra volley at the tipped hive: flips the aim goal for this volley only (see {@link #aim()}),
+     * spins up and feeds {@code tippedExtraBalls} balls. Wrap in {@code onlyIf(this::hiveTipped, ...)}.
+     */
+    protected Command tippedVolleyRoutine() {
+        return sequential(
+                instant(() -> tippedAimActive = true),
+                spin(true),
+                shoot(AutoTune.tippedFeedMs, AutoTune.tippedExtraBalls),
+                instant(() -> tippedAimActive = false),
+                stopSpinUnlessKept()
+        );
+    }
+
     /** Waits for the flywheel and turret (with a timeout), then feeds for {@code shootMs}. */
     protected Command shoot() {
         return shoot(AutoTune.shootMs);
     }
 
     protected Command shoot(double ms) {
+        return shoot(ms, AutoTune.balls);
+    }
+
+    protected Command shoot(double ms, int expectedBalls) {
+        return shoot(ms, expectedBalls, AutoTune.dryFeedMs);
+    }
+
+    protected Command shoot(double ms, int expectedBalls, double dryMs) {
         return sequential(
                 faceShot(),
                 race(waitUntil(this::readyToShoot), waitMs(AutoTune.readyTimeoutMs)),
                 waitMs(AutoTune.delayShootMs),
-                feed(ms)
+                feed(ms, expectedBalls, dryMs)
         );
     }
 
@@ -420,6 +867,14 @@ public abstract class Auto extends RobotOpMode {
     }
 
     protected Command feed(double ms) {
+        return feed(ms, AutoTune.balls);
+    }
+
+    protected Command feed(double ms, int expectedBalls) {
+        return feed(ms, expectedBalls, AutoTune.dryFeedMs);
+    }
+
+    protected Command feed(double ms, int expectedBalls, double dryMs) {
         final AtomicLong startNs = new AtomicLong();
         return infinite(() -> {
             shooter.setFeeding(canFeedNow());
@@ -430,22 +885,25 @@ public abstract class Auto extends RobotOpMode {
                     shooter.resetShotCount();
                     intake.setThrottle(1);
                 })
-                .setDone(() -> volleyDone((System.nanoTime() - startNs.get()) * 1e-6, ms))
+                .setDone(() -> volleyDone((System.nanoTime() - startNs.get()) * 1e-6, ms, expectedBalls, dryMs))
                 .setEnd(c -> {
                     shooter.setFeeding(false);
+                    // Possession estimate: balls the RPM-dip counter saw leave are gone.
+                    estimatedBalls = Math.max(0,
+                            Math.min(AutoTune.maxPossession, estimatedBalls - shooter.shotCount()));
                 });
     }
 
     /** Ends at the time cap, or earlier once the RPM dips say every ball has left. */
-    private boolean volleyDone(double elapsedMs, double capMs) {
+    private boolean volleyDone(double elapsedMs, double capMs, int expectedBalls, double dryMs) {
         if (elapsedMs >= capMs) return true;
         if (!AutoTune.shotDetect || elapsedMs < AutoTune.minFeedMs) return false;
 
         int shots = shooter.shotCount();
         double idle = shooter.msSinceLastShot();
 
-        boolean allOut = shots >= AutoTune.balls && idle >= AutoTune.shotSettleMs;
-        boolean ranDry = shots > 0 && idle >= AutoTune.dryFeedMs;
+        boolean allOut = shots >= expectedBalls && idle >= AutoTune.shotSettleMs;
+        boolean ranDry = shots > 0 && idle >= dryMs;
 
         return allOut || ranDry;
     }
@@ -544,12 +1002,28 @@ public abstract class Auto extends RobotOpMode {
         }
 
         telemetry.addData("Shots", shooter.shotCount());
+        telemetry.addData("Balls carried (est.)", estimatedBalls + " / " + AutoTune.maxPossession);
+        telemetry.addData("Endgame fired", endgameFired.get());
 
         telemetry.addData("Flywheel", shooter.Speed());
         telemetry.addData("Flywheel target", shooter.getTargetVelocity());
         telemetry.addData("Intake: ", intake.motor.getPower());
         telemetry.addData("flower servo: ", ramp.getPosition());
         telemetry.addData("Ready", readyToShoot());
+
+        if (hiveCamera != null) {
+            telemetry.addData("Webcam hive", hiveCamera.status());
+            telemetry.addData("Hive tipped (latched)", hiveCamera.isTippedConfirmed());
+            telemetry.addData("Tips confirmed", hiveCamera.getTipCount());
+            telemetry.addData("Hive pitch dev deg", "%.1f", hiveCamera.getPitchDeviationDeg());
+            telemetry.addData("Hive tags seen", hiveCamera.getVisibleHiveTags());
+        }
+        if (pollenFinder != null) {
+            telemetry.addData("Ground LL", pollenFinder.status());
+            telemetry.addData("Pollens seen", pollenFinder.count());
+            telemetry.addData("Nearest pollen (in)", "%.1f", pollenFinder.distanceToNearest());
+        }
+
         telemetry.update();
 
         Drawing.drawDebug(follower);
