@@ -53,8 +53,10 @@ public class HiveCamera extends Mechanism {
         /** |pitch - baseline| beyond this (deg) counts as tipped. Hive Tags default: 25. */
         public static double tippedThresholdDeg = 25;
         /** Scorable requires |roll| within this (deg); cells outside it are upside down. Hive Tags default: 90. */
-        public static double maxScorableRollDeg = 90;
+        public static double maxScorableRollDeg = 40;
         /** Scorable requires the cluster name to match the alliance letter (R/B), per Hive Tags. */
+
+        public static double minScorableRollDeg = 60;
         public static boolean allianceScorable = true;
         /** Consecutive tipped frames required before the tipped state latches for the rest of the match. */
         public static int confirmFrames = 5;
@@ -232,7 +234,7 @@ public class HiveCamera extends Mechanism {
      */
     private boolean isScorable(AprilTagDetection d) {
         if (d.ftcPose == null) return false;
-        if (Math.abs(d.ftcPose.roll) > Tune.maxScorableRollDeg) return false;
+        if (Math.abs(d.ftcPose.roll) > Tune.maxScorableRollDeg || Math.abs(d.ftcPose.roll) < Tune.minScorableRollDeg) return false;
         if (!Tune.allianceScorable || runtime == null || runtime.GlobalAlliance == null) return true;
 
         String name = "";

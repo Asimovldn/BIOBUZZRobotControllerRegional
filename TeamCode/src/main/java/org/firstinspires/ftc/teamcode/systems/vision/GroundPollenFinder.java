@@ -23,17 +23,17 @@ import java.util.List;
  * pitch ~20-30&deg; down, height 12-16").
  *
  * <p>This is a <b>second</b> Limelight: the turret Limelight ({@code "Ethernet Device"},
- * pipeline 0, AprilTags) is untouched. If {@link Tune#limelightName}, the pipeline, or the mount
+ * pipeline 0, AprilTags) is untouched. If {@link LimelightTune#limelightName}, the pipeline, or the mount
  * numbers are wrong this class disables itself / reports {@link #status()} instead of crashing, and
  * every value is Dashboard-tunable without recompiling. Verify on {@code VisionTest} first.
  */
 public class GroundPollenFinder extends Mechanism {
 
     @Config
-    public static class Tune {
+    public static class LimelightTune {
         public static boolean enabled = true;
         /** Exact RC configuration name of the GROUND Limelight (not the turret one). */
-        public static String limelightName = "groundLimelight";
+        public static String limelightName = "Ethernet Device";
         /** Pipeline index holding the Hive Vision v2 neural detector on that Limelight. */
         public static int pipelineIndex = 1;
         public static int pollRateHz = 50;
@@ -76,28 +76,27 @@ public class GroundPollenFinder extends Mechanism {
 
     @Override
     public void setup() {
-        if (!Tune.enabled) {
-            status = "disabled in Dashboard (GroundPollenFinder.Tune.enabled)";
+        if (!LimelightTune.enabled) {
+            status = "disabled in Dashboard (GroundPollenFinder.LimelightTune.enabled)";
             return;
         }
-        if (Tune.limelightName != null && Tune.limelightName.equals(TURRET_LIMELIGHT_NAME)) {
-            status = "limelightName == turret Limelight ('" + TURRET_LIMELIGHT_NAME
-                    + "'): this finder needs the SECOND, ground Limelight. Disabled.";
+        if (LimelightTune.limelightName == null) {
+            status = "Limelight Name not Specified";
             return;
         }
         try {
-            limelight = runtime.hardwareMap.get(Limelight3A.class, Tune.limelightName);
+            limelight = runtime.hardwareMap.get(Limelight3A.class, LimelightTune.limelightName);
             limelight.stop();
-            limelight.pipelineSwitch(Math.max(0, Tune.pipelineIndex));
-            limelight.setPollRateHz(Math.max(1, Tune.pollRateHz));
+            limelight.pipelineSwitch(Math.max(0, LimelightTune.pipelineIndex));
+            limelight.setPollRateHz(Math.max(1, LimelightTune.pollRateHz));
             limelight.start();
             limelight.reloadPipeline();
             ready = true;
-            status = "ok (" + Tune.limelightName + ", pipeline " + Tune.pipelineIndex + ")";
+            status = "ok (" + LimelightTune.limelightName + ", pipeline " + LimelightTune.pipelineIndex + ")";
         } catch (Exception e) {
             ready = false;
             limelight = null;
-            status = "ground limelight '" + Tune.limelightName + "' unavailable: " + e.getMessage();
+            status = "ground limelight '" + LimelightTune.limelightName + "' unavailable: " + e.getMessage();
         }
     }
 
@@ -142,22 +141,22 @@ public class GroundPollenFinder extends Mechanism {
         if (cls == null) return null;
         boolean yellow = cls.equalsIgnoreCase("yellow_pollen");
         boolean nectar = cls.toLowerCase().contains("nectar");
-        if (Tune.yellowOnly ? !yellow : !(yellow || nectar)) return null;
+        if (LimelightTune.yellowOnly ? !yellow : !(yellow || nectar)) return null;
 
         double txRad = Math.toRadians(dr.getTargetXDegrees()); // + = right of optical axis
         double tyRad = Math.toRadians(dr.getTargetYDegrees()); // + = up from optical axis
 
-        double depressionRad = Math.toRadians(Tune.cameraPitchDownDeg) - tyRad;
+        double depressionRad = Math.toRadians(LimelightTune.cameraPitchDownDeg) - tyRad;
         if (depressionRad < Math.toRadians(3) || depressionRad > Math.toRadians(85)) return null;
 
-        double groundDist = Tune.cameraHeightIn / Math.tan(depressionRad);
-        if (groundDist < Tune.minGroundDistIn || groundDist > Tune.maxGroundDistIn) return null;
+        double groundDist = LimelightTune.cameraHeightIn / Math.tan(depressionRad);
+        if (groundDist < LimelightTune.minGroundDistIn || groundDist > LimelightTune.maxGroundDistIn) return null;
 
         double h = robot.heading();
         double fx = Math.cos(h), fy = Math.sin(h);
         double lx = -Math.sin(h), ly = Math.cos(h);
-        double camX = robot.x() + Tune.forwardOffsetIn * fx + Tune.lateralLeftIn * lx;
-        double camY = robot.y() + Tune.forwardOffsetIn * fy + Tune.lateralLeftIn * ly;
+        double camX = robot.x() + LimelightTune.forwardOffsetIn * fx + LimelightTune.lateralLeftIn * lx;
+        double camY = robot.y() + LimelightTune.forwardOffsetIn * fy + LimelightTune.lateralLeftIn * ly;
 
         // Azimuth on the ground: robot forward rotated clockwise (right) by tx.
         double azimuth = h - txRad;
@@ -167,7 +166,7 @@ public class GroundPollenFinder extends Mechanism {
         // Drop projections that land well off the 144x144 field (bad ray / wrong pitch).
         if (x < -6 || x > 150 || y < -6 || y > 150) return null;
 
-        // Middle-line rule: never chase a ball across the line (see Tune).
+        // Middle-line rule: never chase a ball across the line (see LimelightTune).
         if (!isOnRobotSide(x, y, robot)) return null;
 
         return new Pose(x, y, 0);
@@ -175,21 +174,21 @@ public class GroundPollenFinder extends Mechanism {
 
     /** Alliance-half check only (vertical midline x). Used for aim points, which may legitimately target the other y-half. Points exactly on the line count as the far side (rejected). */
     public boolean isOnAllianceSide(double x, Pose robot) {
-        if (!Tune.stayOnAllianceSide) return true;
+        if (!LimelightTune.stayOnAllianceSide) return true;
         if (robot == null) return false;
         Context.Alliance alliance = runtime == null ? null : runtime.GlobalAlliance;
         boolean robotIsBlueSide = alliance == Context.Alliance.BLUE
-                || (alliance == null && robot.x() >= Tune.midlineXIn);
-        return robotIsBlueSide ? x > Tune.midlineXIn : x < Tune.midlineXIn;
+                || (alliance == null && robot.x() >= LimelightTune.midlineXIn);
+        return robotIsBlueSide ? x > LimelightTune.midlineXIn : x < LimelightTune.midlineXIn;
     }
 
     /** True when ({@code x}, {@code y}) is on the robot's side of the enabled middle lines. */
     public boolean isOnRobotSide(double x, double y, Pose robot) {
         if (robot == null) return false;
         if (!isOnAllianceSide(x, robot)) return false;
-        if (Tune.stayOnRobotHalf) {
-            boolean robotIsNorth = robot.y() >= Tune.midlineYIn;
-            if (robotIsNorth ? y <= Tune.midlineYIn : y >= Tune.midlineYIn) return false;
+        if (LimelightTune.stayOnRobotHalf) {
+            boolean robotIsNorth = robot.y() >= LimelightTune.midlineYIn;
+            if (robotIsNorth ? y <= LimelightTune.midlineYIn : y >= LimelightTune.midlineYIn) return false;
         }
         return true;
     }

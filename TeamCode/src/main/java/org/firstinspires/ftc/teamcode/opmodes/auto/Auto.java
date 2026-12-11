@@ -75,7 +75,7 @@ public abstract class Auto extends RobotOpMode {
         public static boolean learnBias = true;
         public static double autoSeconds = 30;
         public static double parkReserveSec = 3.5;
-        public static double flowerMinSec = 11;
+        public static double flowerMinSec = 13;
         public static double spinDownTimeoutMs = 1200;
         public static boolean shotDetect = true;
         public static int balls = 4;
@@ -472,17 +472,14 @@ public abstract class Auto extends RobotOpMode {
     protected Command flowerRoutine(String where) {
         if (compare(where, "Audience")) {
             return sequential(
+                    instant(() -> ramp.set(ramp.off())),
                     setIntake(0),
                     followPath("preFlowerAudience"),
                     instant(() -> ramp.set(ramp.on())),
                     followPath("flowerAudience", AutoTune.flowerTimeoutMs),
                     setIntake(1),
                     waitMs(AutoTune.feedMs * 0.8),
-                    setIntake(0.5),
-                    followPath("backupAudience"),
-                    waitMs(AutoTune.flowerRampMs),
-                    setIntake(1),
-                    followPath("flowerAudience", AutoTune.flowerTimeoutMs, AutoTune.handoffToleranceIn)
+                    setIntake(0.5)
             );
         }
 
@@ -495,12 +492,7 @@ public abstract class Auto extends RobotOpMode {
                 setIntake(1),
                 followPath("flowerScoring", AutoTune.flowerTimeoutMs),
                 waitMs(AutoTune.feedMs * 0.7),
-                setIntake(0.5),
-                followPath("backupScoring", AutoTune.flowerTimeoutMs),
-                waitMs(AutoTune.flowerRampMs),
-                setIntake(1),
-                followPath("flowerScoring", AutoTune.flowerTimeoutMs, AutoTune.handoffToleranceIn),
-                setIntake(1)
+                setIntake(0.5)
         );
     }
 
@@ -599,7 +591,7 @@ public abstract class Auto extends RobotOpMode {
                             bearing);
 
                     if (Math.hypot(stop.x() - cur.x(), stop.y() - cur.y()) > 2) {
-                        follower.follow(line(cur, stop).linear(cur, stop));
+                        follower.follow(line(cur, stop).tangent());
                         following.set(true);
                     }
                 })
@@ -643,6 +635,7 @@ public abstract class Auto extends RobotOpMode {
 
         return Command.build()
                 .setStart(() -> {
+                    ramp.set(off());
                     startNs.set(System.nanoTime());
                     Pose search = targetSupplier.get();
                     Pose cur = follower.pose();
@@ -655,7 +648,7 @@ public abstract class Auto extends RobotOpMode {
                     target.set(search);
                     if (Math.hypot(search.x() - cur.x(), search.y() - cur.y())
                             > AutoTune.handoffToleranceIn) {
-                        follower.follow(line(cur, search).linear(cur, search));
+                        follower.follow(line(cur, search).tangent());
                     }
                 })
                 .setExecute(() -> { })
