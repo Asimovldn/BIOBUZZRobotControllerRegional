@@ -100,13 +100,8 @@ public class GroundPollenFinder extends Mechanism {
         try {
             limelight = runtime.hardwareMap.get(Limelight3A.class, GroundLimelightTune.limelightName);
             limelight.stop();
-<<<<<<< HEAD
-            limelight.pipelineSwitch(LimelightTune.pipelineIndex);
-            limelight.setPollRateHz(Math.max(1, LimelightTune.pollRateHz));
-=======
             limelight.pipelineSwitch(Math.max(0, GroundLimelightTune.pipelineIndex));
             limelight.setPollRateHz(Math.max(1, GroundLimelightTune.pollRateHz));
->>>>>>> b0d4c8bc731580b33e8969b33a7cc43d110af08a
             limelight.start();
             limelight.reloadPipeline();
             ready = true;
