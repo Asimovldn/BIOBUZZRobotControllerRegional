@@ -78,6 +78,9 @@ public class GroundPollenFinder extends Mechanism {
     private final List<Pose> pollens = new ArrayList<>();
     private int rawDetections = 0;
     private long lastFreshNs = 0;
+    // Diagnostics (VisionTest): why raw detections are (not) becoming filtered pollens.
+    private int rejectClass = 0, rejectAngle = 0, rejectDist = 0, rejectBounds = 0, rejectMidline = 0;
+    private String lastRawInfo = "";
 
     @Override
     public void setup() {
@@ -124,9 +127,16 @@ public class GroundPollenFinder extends Mechanism {
 
             List<LLResultTypes.DetectorResult> dets = res.getDetectorResults();
             rawDetections = dets == null ? 0 : dets.size();
+            rejectClass = rejectAngle = rejectDist = rejectBounds = rejectMidline = 0;
+            lastRawInfo = "";
             List<Pose> found = new ArrayList<>();
             if (dets != null) {
+                int shown = 0;
                 for (LLResultTypes.DetectorResult dr : dets) {
+                    if (shown++ < 3) {
+                        lastRawInfo += String.format("%s tx=%.1f ty=%.1f area=%.1f; ",
+                                dr.getClassName(), dr.getTargetXDegrees(), dr.getTargetYDegrees(), dr.getTargetArea());
+                    }
                     Pose p = toFieldPose(dr, robot);
                     if (p != null) found.add(p);
                 }
@@ -142,22 +152,22 @@ public class GroundPollenFinder extends Mechanism {
         }
     }
 
-    /** One detector result -> ground-plane field pose, or null when filtered out. */
+    /** One detector result -> ground-plane field pose, or null when filtered out (reason counted). */
     private Pose toFieldPose(LLResultTypes.DetectorResult dr, Pose robot) {
         String cls = dr.getClassName();
-        if (cls == null) return null;
+        if (cls == null) { rejectClass++; return null; }
         boolean yellow = cls.equalsIgnoreCase("yellow_pollen");
         boolean nectar = cls.toLowerCase().contains("nectar");
-        if (LimelightTune.yellowOnly ? !yellow : !(yellow || nectar)) return null;
+        if (LimelightTune.yellowOnly ? !yellow : !(yellow || nectar)) { rejectClass++; return null; }
 
         double txRad = Math.toRadians(dr.getTargetXDegrees()); // + = right of optical axis
         double tyRad = Math.toRadians(dr.getTargetYDegrees()); // + = up from optical axis
 
         double depressionRad = Math.toRadians(LimelightTune.cameraPitchDownDeg) - tyRad;
-        if (depressionRad < Math.toRadians(3) || depressionRad > Math.toRadians(85)) return null;
+        if (depressionRad < Math.toRadians(3) || depressionRad > Math.toRadians(85)) { rejectAngle++; return null; }
 
         double groundDist = LimelightTune.cameraHeightIn / Math.tan(depressionRad);
-        if (groundDist < LimelightTune.minGroundDistIn || groundDist > LimelightTune.maxGroundDistIn) return null;
+        if (groundDist < LimelightTune.minGroundDistIn || groundDist > LimelightTune.maxGroundDistIn) { rejectDist++; return null; }
 
         double h = robot.heading();
         double fx = Math.cos(h), fy = Math.sin(h);
@@ -171,10 +181,10 @@ public class GroundPollenFinder extends Mechanism {
         double y = camY + groundDist * Math.sin(azimuth);
 
         // Drop projections that land well off the 144x144 field (bad ray / wrong pitch).
-        if (x < -6 || x > 150 || y < -6 || y > 150) return null;
+        if (x < -6 || x > 150 || y < -6 || y > 150) { rejectBounds++; return null; }
 
         // Middle-line rule: never chase a ball across the line (see LimelightTune).
-        if (!isOnRobotSide(x, y, robot)) return null;
+        if (!isOnRobotSide(x, y, robot)) { rejectMidline++; return null; }
 
         return new Pose(x, y, 0);
     }
@@ -227,6 +237,15 @@ public class GroundPollenFinder extends Mechanism {
 
     public int count() { return pollens.size(); }
     public int getRawDetections() { return rawDetections; }
+
+    /** First few raw detections this frame: "class tx=.. ty=.. area=..; ..." for VisionTest diagnosis. */
+    public String getLastRawInfo() { return lastRawInfo; }
+
+    /** Why detections were filtered this frame: "class:N angle:N dist:N bounds:N midline:N". */
+    public String getRejectSummary() {
+        return "class:" + rejectClass + " angle:" + rejectAngle + " dist:" + rejectDist
+                + " bounds:" + rejectBounds + " midline:" + rejectMidline;
+    }
 
     public double distanceToNearest() {
         Pose robot = robotPose();

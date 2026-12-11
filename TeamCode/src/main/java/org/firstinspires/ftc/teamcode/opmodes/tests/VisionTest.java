@@ -12,8 +12,9 @@ import org.firstinspires.ftc.teamcode.RobotOpMode;
  *       baseline (Hive Tags tip check); tip a hive/tag card toward it and watch the pitch
  *       deviation jump past {@code HiveCamera.Tune.tippedThresholdDeg} (default 25).</li>
  *   <li>Ground Limelight: put a pollen in view and check the reported field pose against the
- *       robot pose, then fix {@code GroundPollenFinder.Tune} (name, pipeline, height, pitch,
- *       forward offset) until the numbers track the real ball.</li>
+ *       robot pose, then fix {@code GroundPollenFinder.LimelightTune} (name, pipeline, height,
+ *       pitch, forward offset) until the numbers track the real ball. If Raw &gt; 0 but
+ *       Filtered = 0, the Rejects line says which filter is eating every detection.</li>
  * </ul>
  * If a device is missing/misnamed its line says so instead of crashing the OpMode.
  */
@@ -54,6 +55,17 @@ public class VisionTest extends RobotOpMode {
         if (pollenFinder != null && pollenFinder.isReady()) {
             telemetry.addData("Raw detections", pollenFinder.getRawDetections());
             telemetry.addData("Pollens filtered", pollenFinder.count());
+            telemetry.addData("Last raw dets", pollenFinder.getLastRawInfo());
+            telemetry.addData("Rejects", pollenFinder.getRejectSummary());
+            telemetry.addData("Tune (running)", String.format("pipe=%d pitch=%.0f H=%.1f fwd=%.1f lat=%.1f dist=[%.0f,%.0f] yellowOnly=%s",
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.pipelineIndex,
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.cameraPitchDownDeg,
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.cameraHeightIn,
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.forwardOffsetIn,
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.lateralLeftIn,
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.minGroundDistIn,
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.maxGroundDistIn,
+                    org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder.LimelightTune.yellowOnly));
             Pose robot = follower.pose();
             telemetry.addData("Robot pose", String.format("%.1f, %.1f, %.0f deg",
                     robot.x(), robot.y(), Math.toDegrees(robot.heading())));
