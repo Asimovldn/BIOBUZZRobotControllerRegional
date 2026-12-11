@@ -78,7 +78,7 @@ public abstract class Auto extends RobotOpMode {
         public static double flowerMinSec = 11;
         public static double spinDownTimeoutMs = 1200;
         public static boolean shotDetect = true;
-        public static int balls = 3;
+        public static int balls = 4;
         public static double minFeedMs = 700;
         public static double shotSettleMs = 120;
         public static double dryFeedMs = 1200;
@@ -126,11 +126,11 @@ public abstract class Auto extends RobotOpMode {
         // --- Tip loop: sweep for pollen, shoot blocks at the upward cell, repeat for more tips ---
         public static boolean tipLoopEnabled = true;
         /** Loop stage only starts with at least this many seconds left (park reserve + endgame still protect parking). */
-        public static double tipLoopMinSecLeft = 6.5;
+        public static double tipLoopMinSecLeft = 4;
         /** Sweep/shoot repetitions in the loop (each block can earn another tip). */
         public static int tipLoopMaxBlocks = 4;
         /** Minimum carried balls to shoot a block (Manual: enough in the upward cell tips the hive). */
-        public static int tipMinBlockBalls = 3;
+        public static int tipMinBlockBalls = 2;
         public static double tipBlockFeedMs = 2400;
         /** Dry-feed wait inside a block shot: ends the feed this long after the last ball left. */
         public static double tipBlockDryMs = 500;
