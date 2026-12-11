@@ -3,7 +3,9 @@ package org.firstinspires.ftc.teamcode.opmodes.tests;
 import com.pedropathing.math.Pose;
 import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
 
+import org.firstinspires.ftc.teamcode.Context;
 import org.firstinspires.ftc.teamcode.RobotOpMode;
+import org.firstinspires.ftc.teamcode.util.ResetPoses;
 
 /**
  * Bench test for the two new vision systems. Drive around with gamepad1 (RobotOpMode drivetrain):
@@ -20,6 +22,16 @@ import org.firstinspires.ftc.teamcode.RobotOpMode;
  */
 @TeleOp(name = "Vision Test", group = "Test")
 public class VisionTest extends RobotOpMode {
+
+    @Override
+    public void create() {
+        // Field-frame pose like Auto gets, otherwise odometry sits in the raw Pinpoint frame
+        // (origin at power-on spot) and the finder's field-bounds/midline filters reject balls
+        // that are perfectly fine in field coordinates. Place the robot at the audience start
+        // tile facing the field (mirrored for blue) before INIT for representative numbers.
+        follower.setPose(ResetPoses.forAlliance(ResetPoses.AUDIENCE_START, alliance == Context.Alliance.BLUE));
+        if (runtime != null) runtime.pose = follower.pose();
+    }
 
     @Override
     public void periodic() {

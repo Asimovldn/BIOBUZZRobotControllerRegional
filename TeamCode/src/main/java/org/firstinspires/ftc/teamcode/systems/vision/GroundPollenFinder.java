@@ -84,7 +84,7 @@ public class GroundPollenFinder extends Mechanism {
     private int rawDetections = 0;
     private long lastFreshNs = 0;
     // Diagnostics (VisionTest): why raw detections are (not) becoming filtered pollens.
-    private int rejectClass = 0, rejectAngle = 0, rejectDist = 0, rejectBounds = 0, rejectMidline = 0;
+    private int rejectClass = 0, rejectAngle = 0, rejectDist = 0, rejectBounds = 0, rejectMidline = 0, rejectHalfY = 0;
     private String lastRawInfo = "";
 
     @Override
@@ -137,7 +137,7 @@ public class GroundPollenFinder extends Mechanism {
 
             List<LLResultTypes.DetectorResult> dets = res.getDetectorResults();
             rawDetections = dets == null ? 0 : dets.size();
-            rejectClass = rejectAngle = rejectDist = rejectBounds = rejectMidline = 0;
+            rejectClass = rejectAngle = rejectDist = rejectBounds = rejectMidline = rejectHalfY = 0;
             lastRawInfo = "";
             List<Pose> found = new ArrayList<>();
             if (dets != null) {
@@ -191,10 +191,19 @@ public class GroundPollenFinder extends Mechanism {
         double y = camY + groundDist * Math.sin(azimuth);
 
         // Drop projections that land well off the 144x144 field (bad ray / wrong pitch).
-        if (x < -6 || x > 150 || y < -6 || y > 150) { rejectBounds++; return null; }
+        // Margin is generous: a misjudged height can throw a real projection a few
+        // tens of inches past a wall without the ball being fake.
+        if (x < -24 || x > 168 || y < -24 || y > 168) { rejectBounds++; return null; }
 
-        // Middle-line rule: never chase a ball across the line (see GroundLimelightTune).
-        if (!isOnRobotSide(x, y, robot)) { rejectMidline++; return null; }
+        // Middle-line rules: never chase a ball across the line (see GroundLimelightTune).
+        if (!isOnAllianceSide(x, robot)) { rejectMidline++; return null; }
+        if (GroundLimelightTune.stayOnRobotHalf) {
+            boolean robotIsNorth = robot.y() >= GroundLimelightTune.midlineYIn;
+            if (robotIsNorth ? y <= GroundLimelightTune.midlineYIn : y >= GroundLimelightTune.midlineYIn) {
+                rejectHalfY++;
+                return null;
+            }
+        }
 
         return new Pose(x, y, 0);
     }
@@ -251,10 +260,10 @@ public class GroundPollenFinder extends Mechanism {
     /** First few raw detections this frame: "class tx=.. ty=.. area=..; ..." for VisionTest diagnosis. */
     public String getLastRawInfo() { return lastRawInfo; }
 
-    /** Why detections were filtered this frame: "class:N angle:N dist:N bounds:N midline:N". */
+    /** Why detections were filtered this frame: "class:N angle:N dist:N bounds:N midline:N halfY:N". */
     public String getRejectSummary() {
         return "class:" + rejectClass + " angle:" + rejectAngle + " dist:" + rejectDist
-                + " bounds:" + rejectBounds + " midline:" + rejectMidline;
+                + " bounds:" + rejectBounds + " midline:" + rejectMidline + " halfY:" + rejectHalfY;
     }
 
     public double distanceToNearest() {

@@ -1234,6 +1234,7 @@ public abstract class Auto extends RobotOpMode {
         if (pollenFinder != null) {
             telemetry.addData("Ground LL", pollenFinder.status());
             telemetry.addData("Pollens raw/seen", pollenFinder.getRawDetections() + " / " + pollenFinder.count());
+            telemetry.addData("Pollen rejects", pollenFinder.getRejectSummary());
             telemetry.addData("Nearest pollen (in)", "%.1f", pollenFinder.distanceToNearest());
         }
 
