@@ -172,6 +172,7 @@ public abstract class Auto extends RobotOpMode {
 
     private Command plan;
     private final ElapsedTime matchTimer = new ElapsedTime();
+    private int reportTick = 0;
 
     /** Reduces the Auto to a single Code, for Runtime Owner Operations. */
     public String code() {
@@ -656,11 +657,15 @@ public abstract class Auto extends RobotOpMode {
                 .setDone(() -> {
                     double elapsedMs = (System.nanoTime() - startNs.get()) * 1e-6;
                     double unseenMs = (System.nanoTime() - lastSeenNs.get()) * 1e-6;
+                    boolean readyNow = pollenFinder != null && pollenFinder.isReady();
                     return blocked.get()
                             || elapsedMs >= AutoTune.pollenChaseTimeoutMs
                             || arrivals.get() >= budget.get()
-                            || (unseenMs >= AutoTune.pollenNoSeeGiveUpMs && !follower.isBusy())
-                            || pollenFinder == null || !pollenFinder.isReady();
+                            // No-see give-up only counts once the finder is up; right after
+                            // init the Limelight is still reloading its neural pipeline and
+                            // legitimately returns invalid results for a short grace period.
+                            || (readyNow && unseenMs >= AutoTune.pollenNoSeeGiveUpMs && !follower.isBusy())
+                            || (!readyNow && elapsedMs >= 2500);
                 })
                 .setEnd(c -> {
                     intake.setThrottle(0);
@@ -794,6 +799,7 @@ public abstract class Auto extends RobotOpMode {
         final AtomicBoolean sweepProgressed = new AtomicBoolean(true);
         final AtomicBoolean loopDone = new AtomicBoolean(false);
         final AtomicInteger drySweeps = new AtomicInteger();
+        final AtomicInteger sweepHeadroom = new AtomicInteger();
 
         List<Command> blocks = new ArrayList<>();
         for (int i = 0; i < Math.max(1, AutoTune.tipLoopMaxBlocks); i++) {
@@ -805,15 +811,21 @@ public abstract class Auto extends RobotOpMode {
                                 sweepStart.set(arrivals.get());
                                 sweepProgressed.set(false);
                                 seen.set(false);
+                                sweepHeadroom.set(possessionHeadroom());
                             }),
                             pollenSweep(arrivals, seen),
                             instant(() -> {
                                 boolean gotNew = arrivals.get() > sweepStart.get();
                                 sweepProgressed.set(gotNew);
-                                if (!seen.get()) {
+                                // A sweep that never searched (headroom 0: still carrying the
+                                // preloads, e.g. Test Solo C's first iteration) must not latch
+                                // the loop off - the block shot below frees the headroom and
+                                // the NEXT sweep is the first real search.
+                                boolean searched = sweepHeadroom.get() > 0;
+                                if (searched && !seen.get()) {
                                     // Finder saw nothing at any stop: touring again is pointless.
                                     loopDone.set(true);
-                                } else if (!gotNew && drySweeps.incrementAndGet() >= 2) {
+                                } else if (searched && !gotNew && drySweeps.incrementAndGet() >= 2) {
                                     // Seen but never collected (unreachable projections/spills):
                                     // one retry is enough, then stop alternating stops.
                                     loopDone.set(true);
@@ -1066,6 +1078,10 @@ public abstract class Auto extends RobotOpMode {
     }
 
     private void report() {
+        // Telemetry formatting + dashboard canvas drawing every loop is a real Control Hub
+        // tax at loop rate; ~every 4th loop is plenty for match telemetry.
+        if ((++reportTick & 3) != 0) return;
+
         Pose pose = follower.pose();
 
         telemetry.addData("Time (s)", "%.1f", matchTimer.seconds());
