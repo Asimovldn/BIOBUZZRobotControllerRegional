@@ -22,8 +22,9 @@ import java.util.List;
  * offset from the Hive Vision tuning guide (height = lens height &minus; 1.4" ball-centre offset,
  * pitch ~20-30&deg; down, height 12-16").
  *
- * <p>This is a <b>second</b> Limelight: the turret Limelight ({@code "Ethernet Device"},
- * pipeline 0, AprilTags) is untouched. If {@link LimelightTune#limelightName}, the pipeline, or the mount
+ * <p>On this robot there is a <b>single</b> Limelight ({@code "Ethernet Device"}) at 60&deg; down:
+ * the finder switches it to the neural pipeline, and Turret stands down from pipeline switching
+ * in that mode (fiducial bias learning off, odometry aim retained). If {@link LimelightTune#limelightName}, the pipeline, or the mount
  * numbers are wrong this class disables itself / reports {@link #status()} instead of crashing, and
  * every value is Dashboard-tunable without recompiling. Verify on {@code VisionTest} first.
  */
@@ -39,8 +40,8 @@ public class GroundPollenFinder extends Mechanism {
         public static int pollRateHz = 50;
         /** Lens height above the floor minus 1.4" (ball-centre offset), inches. */
         public static double cameraHeightIn = 14.5;
-        /** Downward pitch of the optical axis from horizontal, degrees. */
-        public static double cameraPitchDownDeg = 25;
+        /** Downward pitch of the optical axis from horizontal, degrees. This robot's ground Limelight sits at 60. */
+        public static double cameraPitchDownDeg = 60;
         /** Forward distance from robot centre to the lens, inches. */
         public static double forwardOffsetIn = 6;
         /** Left distance from robot centre to the lens, inches (0 if centred). */
@@ -92,7 +93,9 @@ public class GroundPollenFinder extends Mechanism {
             limelight.start();
             limelight.reloadPipeline();
             ready = true;
-            status = "ok (" + LimelightTune.limelightName + ", pipeline " + LimelightTune.pipelineIndex + ")";
+            status = "ok (" + LimelightTune.limelightName + ", pipeline " + LimelightTune.pipelineIndex + ")"
+                    + (TURRET_LIMELIGHT_NAME.equals(LimelightTune.limelightName)
+                            ? " [single-LL mode: neural pipeline wins, turret fiducial/bias off]" : "");
         } catch (Exception e) {
             ready = false;
             limelight = null;

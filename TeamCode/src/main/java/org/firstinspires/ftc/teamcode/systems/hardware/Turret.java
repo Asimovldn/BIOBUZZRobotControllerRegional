@@ -11,6 +11,7 @@ import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.teamcode.Context;
 import org.firstinspires.ftc.teamcode.systems.hardware.core.Mechanism;
+import org.firstinspires.ftc.teamcode.systems.vision.GroundPollenFinder;
 import org.firstinspires.ftc.teamcode.util.Util;
 
 import java.util.List;
@@ -87,12 +88,24 @@ public class Turret extends Mechanism {
         reset();
     }
 
+    /**
+     * Single-Limelight robots run the ground finder on the same device ("Ethernet Device"):
+     * its neural pipeline must win, so the turret does not stop/switch/start the shared
+     * Limelight (fiducial bias learning is off in that mode; odometry/SOTM aiming still works).
+     */
+    private static boolean sharedWithGroundFinder() {
+        return GroundPollenFinder.LimelightTune.enabled
+                && "Ethernet Device".equals(GroundPollenFinder.LimelightTune.limelightName);
+    }
+
     public void reset() {
-        limelight.stop();
-        limelight.pipelineSwitch(0);
-        limelight.setPollRateHz(100);
-        limelight.start();
-        limelight.reloadPipeline();
+        if (!sharedWithGroundFinder()) {
+            limelight.stop();
+            limelight.pipelineSwitch(0);
+            limelight.setPollRateHz(100);
+            limelight.start();
+            limelight.reloadPipeline();
+        }
 
         servo.setPosition(0.5);
         lastServoPos = 0.5;
@@ -188,7 +201,7 @@ public class Turret extends Mechanism {
     }
 
     public void forceStop() {
-        limelight.stop();
+        if (!sharedWithGroundFinder()) limelight.stop();
         setMode(Mode.OFF);
     }
 
