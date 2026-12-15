@@ -10,7 +10,7 @@ public class ShotData {
         table.add(71.4, 1190 + 530, 1);
         table.add(69, 1170 + 530, 1);
         table.add(60, 1150 + 530, 0.8);
-        table.add(55, 1125 + 530, 0.65);
+        table.add(55, 1125 + 550, 0.65);
         table.add(43.7, 1095 + 530, 0.3);
     }
 }

@@ -33,7 +33,7 @@ public class ShotSolver {
     @Config
     public static class SolverTune {
         public static boolean ballisticTof = true;
-        public static double lateralGain = -0.06;
+        public static double lateralGain = -0.2;
         public static double maxLateralShift = 20;
         public static double maxLeadIn = 40;
         public static double rightX = -1;

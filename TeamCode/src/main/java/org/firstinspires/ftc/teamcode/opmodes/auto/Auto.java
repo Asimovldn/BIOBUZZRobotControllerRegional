@@ -150,7 +150,7 @@ public abstract class Auto extends RobotOpMode {
         /** Loop is cut at this many seconds left (dynamic park + 3s endgame watcher take over after). */
         public static double tipLoopCutSec = 4.0;
         /** Full cycle repetitions (both hive ends per cycle; each end shoots its own block). */
-        public static int tipLoopMaxBlocks = 2;
+        public static int tipLoopMaxBlocks = 5;
         /** Intake dwell at cycle start to pull tile preloads into the shooter before shooting, ms. */
         public static double preloadDwellMs = 800;
         /** Minimum carried balls to shoot a block (Manual: enough in the upward cell tips the hive). */
@@ -509,7 +509,8 @@ public abstract class Auto extends RobotOpMode {
                     followPath("flowerAudience", AutoTune.flowerTimeoutMs),
                     setIntake(1),
                     waitMs(AutoTune.feedMs * 0.8),
-                    setIntake(0.5)
+                    setIntake(0.5),
+                    instant(() -> ramp.set(ramp.off()))
             );
         }
 
@@ -522,7 +523,8 @@ public abstract class Auto extends RobotOpMode {
                 setIntake(1),
                 followPath("flowerScoring", AutoTune.flowerTimeoutMs),
                 waitMs(AutoTune.feedMs * 0.7),
-                setIntake(0.5)
+                setIntake(0.5),
+                instant(() -> ramp.set(ramp.off()))
         );
     }
 
@@ -552,7 +554,7 @@ public abstract class Auto extends RobotOpMode {
         );
     }
 
-    /** Spare possession capacity right now (G407: max 4 CONTROL), never negative. */
+    /** Spare possession capacity right now, never negative. */
     protected int possessionHeadroom() {
         return Math.max(0, AutoTune.maxPossession - estimatedBalls - AutoTune.pollenAssumeCarrying);
     }
