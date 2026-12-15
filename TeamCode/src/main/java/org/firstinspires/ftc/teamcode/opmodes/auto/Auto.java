@@ -271,6 +271,14 @@ public abstract class Auto extends RobotOpMode {
         telemetry.addData("Routine built", plan != null);
         telemetry.addData("Webcam hive", hiveCamera == null ? "null" : hiveCamera.status());
         telemetry.addData("Ground LL", pollenFinder == null ? "null" : pollenFinder.status());
+        // Running gate values (dashboard-saved AutoTune overrides source defaults - if the
+        // tip loop does nothing, check these first: enabled/minSecLeft/startBalls).
+        telemetry.addData("TipLoop gate", "enabled=" + AutoTune.tipLoopEnabled
+                + " chase=" + AutoTune.pollenChaseEnabled
+                + " minSec=" + AutoTune.tipLoopMinSecLeft
+                + " cutSec=" + AutoTune.tipLoopCutSec
+                + " startBalls=" + AutoTune.startingBalls
+                + " est=" + estimatedBalls);
         telemetry.update();
     }
 
@@ -1409,6 +1417,11 @@ public abstract class Auto extends RobotOpMode {
             telemetry.addData("Ground LL", pollenFinder.status());
             telemetry.addData("Pollens raw/seen", pollenFinder.getRawDetections() + " / " + pollenFinder.count());
             telemetry.addData("Pollen rejects", pollenFinder.getRejectSummary());
+            telemetry.addData("TipLoop gate", "en=" + AutoTune.tipLoopEnabled
+                    + " chase=" + AutoTune.pollenChaseEnabled
+                    + " secLeft=" + String.format("%.1f", secondsLeft())
+                    + "/" + AutoTune.tipLoopMinSecLeft
+                    + "/" + AutoTune.tipLoopCutSec);
             telemetry.addData("Nearest pollen (in)", "%.1f", pollenFinder.distanceToNearest());
         }
 
