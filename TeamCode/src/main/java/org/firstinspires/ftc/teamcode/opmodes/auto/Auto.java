@@ -102,6 +102,8 @@ public abstract class Auto extends RobotOpMode {
          * behind centre (forwardOffset -1), so no overshoot concern. Tune by measuring mouth.
          */
         public static double pollenStopShortIn = 5;
+        /** Stationary intake dwell at each ball stop before judging pickup success, ms. */
+        public static double intakeDwellMs = 2500;
         /**
          * Slowed final approach: drive to a pre-stop this far short of the chase stop, then a
          * short final Pedro segment from rest. Foresight braking over a short segment caps peak
@@ -652,6 +654,10 @@ public abstract class Auto extends RobotOpMode {
         final AtomicInteger budget = new AtomicInteger();
         final AtomicBoolean following = new AtomicBoolean();
         final AtomicBoolean finalApproach = new AtomicBoolean();
+        final AtomicBoolean dwelling = new AtomicBoolean();
+        final AtomicLong dwellStartNs = new AtomicLong();
+        final java.util.concurrent.atomic.AtomicReference<Pose> dwellTarget =
+                new java.util.concurrent.atomic.AtomicReference<>();
         final AtomicBoolean blocked = new AtomicBoolean();
         final AtomicInteger stillCount = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicReference<Pose> targetBall =
@@ -679,6 +685,8 @@ public abstract class Auto extends RobotOpMode {
                     budget.set(Math.min(AutoTune.pollenMaxTargets, possessionHeadroom()));
                     following.set(false);
                     finalApproach.set(false);
+                    dwelling.set(false);
+                    dwellTarget.set(null);
                     blocked.set(false);
                     stillCount.set(0);
                     targetBall.set(null);
@@ -742,6 +750,32 @@ public abstract class Auto extends RobotOpMode {
                         return;
                     }
 
+                    if (dwelling.get()) {
+                        // Stationary intake dwell at a ball stop: give the intake real time
+                        // to pull the ball in before judging success (previously the final
+                        // segment completion was judged instantly, with no dwell at all).
+                        if ((System.nanoTime() - dwellStartNs.get()) * 1e-6 >= AutoTune.intakeDwellMs) {
+                            dwelling.set(false);
+                            Pose dt = dwellTarget.get();
+                            Pose sameAfterDwell = null;
+                            if (dt != null) {
+                                for (Pose p : pollenFinder.pollens()) {
+                                    if (Math.hypot(p.x() - dt.x(), p.y() - dt.y()) < 6) { sameAfterDwell = p; break; }
+                                }
+                            }
+                            if (sameAfterDwell != null) {
+                                ignoredBalls.add(sameAfterDwell);
+                            } else {
+                                arrivals.incrementAndGet();
+                                arrivalsOut.incrementAndGet();
+                                estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
+                            }
+                            targetBall.set(null);
+                            finalApproach.set(false);
+                        }
+                        return;
+                    }
+
                     if (follower.isBusy()) return;
 
                     if (following.getAndSet(false)) {
@@ -800,20 +834,14 @@ public abstract class Auto extends RobotOpMode {
                             return;
                         }
 
-                        // Final segment done. If the same ball is still sitting there, the
-                        // intake missed it (or it is unreachable past the obstacle edge):
-                        // ignore THAT ball for this stop and keep collecting the others -
-                        // do not end the stop after a single ball.
-                        if (stillThere) {
-                            ignoredBalls.add(sameBall);
-                            targetBall.set(null);
-                            finalApproach.set(false);
-                        } else {
-                            arrivals.incrementAndGet();
-                            arrivalsOut.incrementAndGet();
-                            estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
-                            targetBall.set(null);
-                            finalApproach.set(false);
+                        // Final segment done: dwell stationary with the intake on before
+                        // judging (handled at the top of execute). No instant count/ignore.
+                        if (tb != null) {
+                            dwelling.set(true);
+                            dwellStartNs.set(System.nanoTime());
+                            dwellTarget.set(tb);
+                            follower.hold(follower.pose());
+                            return;
                         }
                     }
 
@@ -890,14 +918,16 @@ public abstract class Auto extends RobotOpMode {
                         following.set(true);
                         stillCount.set(0);
                         targetBall.set(ball);
-                    } else if (stillCount.incrementAndGet() > 75) {
-                        // Already at the (possibly clamped) stop and this ball is still just
-                        // sitting there: intake missed it or it is unreachable from here.
-                        // Ignore THIS ball and try the next one instead of ending the stop.
-                        ignoredBalls.add(ball);
-                        targetBall.set(null);
-                        finalApproach.set(false);
-                        stillCount.set(0);
+                    } else {
+                        // Already at the stop: dwell with intake on before judging this ball
+                        // (handled at the top of execute on the next loops).
+                        if (!dwelling.get()) {
+                            dwelling.set(true);
+                            dwellStartNs.set(System.nanoTime());
+                            dwellTarget.set(ball);
+                            follower.hold(cur);
+                        }
+                        return;
                     }
                 })
                 .setDone(() -> {
