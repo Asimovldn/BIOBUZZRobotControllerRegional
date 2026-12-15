@@ -1074,6 +1074,11 @@ public abstract class Auto extends RobotOpMode {
         final AtomicInteger stageStart = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicReference<String> endLoc =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        // Gates latch once at entry: onlyIf() races against its condition, so a condition
+        // that flips inside the gated stage (gardenDone, arrivals, estimatedBalls) would
+        // cancel the stage mid-flight. Evaluate into a latch first, then gate on the latch.
+        final AtomicBoolean gardenGo = new AtomicBoolean();
+        final AtomicBoolean blockGo = new AtomicBoolean();
 
         return sequential(
                 instant(() -> {
@@ -1082,8 +1087,9 @@ public abstract class Auto extends RobotOpMode {
                 }),
                 driveToSearchPose(() -> shootingSpotFor(endLoc.get())),
                 chasePollens(arrivals, seen),
-                onlyIf(() -> AutoTune.pollenSearchGarden && !gardenDone.get() && finderReady()
-                                && arrivals.get() == stageStart.get() && possessionHeadroom() > 0,
+                instant(() -> gardenGo.set(AutoTune.pollenSearchGarden && !gardenDone.get() && finderReady()
+                        && arrivals.get() == stageStart.get() && possessionHeadroom() > 0)),
+                onlyIf(() -> gardenGo.get(),
                         sequential(
                                 instant(() -> gardenDone.set(true)),
                                 // Offset toward field centre: a full spin at the garden pose
@@ -1098,7 +1104,8 @@ public abstract class Auto extends RobotOpMode {
                                 chasePollens(arrivals, seen),
                                 driveToSearchPose(() -> shootingSpotFor(endLoc.get()))
                         )),
-                onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls, shootTipBlock())
+                instant(() -> blockGo.set(estimatedBalls >= AutoTune.tipMinBlockBalls)),
+                onlyIf(() -> blockGo.get(), shootTipBlock())
         );
     }
 
@@ -1124,22 +1131,28 @@ public abstract class Auto extends RobotOpMode {
         final java.util.concurrent.atomic.AtomicReference<String> firstEnd =
                 new java.util.concurrent.atomic.AtomicReference<>();
 
+        final AtomicBoolean cycleGo = new AtomicBoolean();
         List<Command> cycles = new ArrayList<>();
         for (int i = 0; i < Math.max(1, AutoTune.tipLoopMaxBlocks); i++) {
-            cycles.add(onlyIf(
-                    () -> !loopDone.get()
-                            && (cycleProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls),
+            // Gate latches at cycle entry (see tipEndStage note): the entry instant resets
+            // cycleProgressed, which must NOT be able to cancel the cycle it just started.
+            // With startingBalls=0 that race cancelled every cycle on its first loop
+            // iteration - straight to park.
+            cycles.add(sequential(
+                    instant(() -> {
+                        cycleGo.set(!loopDone.get()
+                                && (cycleProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls));
+                        // Nearest end first, recomputed each cycle (robot ends a
+                        // cycle at the far end; cycle 2 should start there).
+                        firstEnd.set(Context.HiveLocations.sideForPose(
+                                follower.pose(), runtime.location));
+                        cycleStart.set(arrivals.get());
+                        cycleProgressed.set(false);
+                        cycleHeadroom.set(possessionHeadroom());
+                        seen.set(false);
+                    }),
+                    onlyIf(() -> cycleGo.get(),
                     sequential(
-                            instant(() -> {
-                                // Nearest end first, recomputed each cycle (robot ends a
-                                // cycle at the far end; cycle 2 should start there).
-                                firstEnd.set(Context.HiveLocations.sideForPose(
-                                        follower.pose(), runtime.location));
-                                cycleStart.set(arrivals.get());
-                                cycleProgressed.set(false);
-                                cycleHeadroom.set(possessionHeadroom());
-                                seen.set(false);
-                            }),
                             tipEndStage(firstEnd::get, gardenDone, arrivals, seen),
                             // Outside transit between ends: side spot on the middle tiles,
                             // collecting anything that fell on the arena side en route.
@@ -1165,20 +1178,24 @@ public abstract class Auto extends RobotOpMode {
                                     loopDone.set(true);
                                 }
                             })
-                    )));
+                    ))));
         }
 
         List<Command> stages = new ArrayList<>();
         // Preloads may sit on the tiles, not in the shooter (only 2 of 4 launched when we
         // shot blind): intake dwell first so all 4 are queued before the opening block.
-        stages.add(onlyIf(() -> estimatedBalls >= AutoTune.tipMinBlockBalls,
-                sequential(
-                        instant(() -> ramp.set(ramp.on())),
-                        setIntake(1),
-                        waitMs(AutoTune.preloadDwellMs),
-                        setIntake(0),
-                        shootTipBlock()
-                )));
+        // Latched gate (estimate drops when the feed ends - must not cancel our own stage).
+        final AtomicBoolean preloadGo = new AtomicBoolean();
+        stages.add(sequential(
+                instant(() -> preloadGo.set(estimatedBalls >= AutoTune.tipMinBlockBalls)),
+                onlyIf(() -> preloadGo.get(),
+                        sequential(
+                                instant(() -> ramp.set(ramp.on())),
+                                setIntake(1),
+                                waitMs(AutoTune.preloadDwellMs),
+                                setIntake(0),
+                                shootTipBlock()
+                        ))));
         stages.addAll(cycles);
 
         return gated(AutoTune.tipLoopMinSecLeft, AutoTune.tipLoopCutSec,
