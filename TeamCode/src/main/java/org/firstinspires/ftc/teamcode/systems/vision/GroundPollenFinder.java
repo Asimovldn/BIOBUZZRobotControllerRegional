@@ -58,8 +58,8 @@ public class GroundPollenFinder extends Mechanism {
          * detections on the Limelight, zero filtered in code.
          */
         public static double minGroundDistIn = 0;
-        /** Far projections are wildly sensitive to pitch/height error at 30deg; cap closer targets. */
-        public static double maxGroundDistIn = 36;
+        /** Far projections are sensitive to pitch/height error at 20deg; cap where chase replans take over anyway. */
+        public static double maxGroundDistIn = 54;
         /**
          * Yellow pollen ONLY (this team's intent): recollect the pollen that was launched at
          * the hive and spilled back to the floor on tips. Staged nectar spills too, but is

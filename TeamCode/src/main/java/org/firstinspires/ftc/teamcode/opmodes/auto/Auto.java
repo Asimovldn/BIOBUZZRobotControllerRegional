@@ -132,8 +132,12 @@ public abstract class Auto extends RobotOpMode {
          * (chase, hive relocation, park), detouring around the alliance-side face when needed.
          */
         public static double hiveClearanceIn = 14.3;
-        /** Robot-centre target clamp inside the walls: stops never aim closer than this to a wall (no wall-beating). */
-        public static double fieldWallMarginIn = 12;
+        /**
+         * Robot-centre target clamp inside the walls: stops never aim closer than this to a wall.
+         * Must exceed the robot's furthest extent from centre (nose + ramp) or the nose touches
+         * the wall before the centre can reach the stop and the follower rams it indefinitely.
+         */
+        public static double fieldWallMarginIn = 20;
         // --- BIOBUZZ G407: never CONTROL more than 4 scoring elements ---
         public static int maxPossession = 4;
         /** Pre-loads contacting the robot at start (Manual G304.G: exactly 4). Software estimate only: no ball sensor in code. */
@@ -1421,6 +1425,8 @@ public abstract class Auto extends RobotOpMode {
             telemetry.addData("Ground LL", pollenFinder.status());
             telemetry.addData("Pollens raw/seen", pollenFinder.getRawDetections() + " / " + pollenFinder.count());
             telemetry.addData("Pollen rejects", pollenFinder.getRejectSummary());
+            telemetry.addData("LL tune pitch/H", GroundPollenFinder.GroundLimelightTune.cameraPitchDownDeg
+                    + " / " + GroundPollenFinder.GroundLimelightTune.cameraHeightIn);
             telemetry.addData("TipLoop gate", "en=" + AutoTune.tipLoopEnabled
                     + " chase=" + AutoTune.pollenChaseEnabled
                     + " secLeft=" + String.format("%.1f", secondsLeft())
