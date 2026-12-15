@@ -97,10 +97,11 @@ public abstract class Auto extends RobotOpMode {
         public static int pollenMaxTargets = 4;
         /**
          * Stop this far short of the ball centre so the intake mouth reaches it, inches.
-         * Must exceed the ground Limelight forward offset (8.5in on this robot) or the lens
-         * overshoots the ball centre at the stop and the ball leaves the filtered strip.
+         * Approx (centre-to-intake-mouth distance) - ball radius: mouth must actually reach
+         * the ball. Was 11in (stopped short of the mouth, balls never entered); lens now sits
+         * behind centre (forwardOffset -1), so no overshoot concern. Tune by measuring mouth.
          */
-        public static double pollenStopShortIn = 11;
+        public static double pollenStopShortIn = 5;
         /**
          * Slowed final approach: drive to a pre-stop this far short of the chase stop, then a
          * short final Pedro segment from rest. Foresight braking over a short segment caps peak
@@ -109,14 +110,14 @@ public abstract class Auto extends RobotOpMode {
         public static boolean slowApproachEnabled = true;
         public static double slowApproachIn = 16;
         /**
-         * Spin-scan at each search stop: the 60deg-down ground Limelight only sees a narrow
-         * strip ahead, so rotate in steps and chase anything that appears, instead of only
-         * looking where the robot happens to face on arrival.
+         * Spin-scan at each search stop: rotate in steps and chase anything that appears,
+         * instead of only looking where the robot happens to face on arrival. Repeats after
+         * each pickup (demo-style continuous re-acquire) until the stop budget/timeout.
          */
         public static boolean scanEnabled = true;
-        public static int scanSteps = 8;
+        public static int scanSteps = 12;
         public static double scanStepToleranceDeg = 12;
-        public static int scanSettleFrames = 3;
+        public static int scanSettleFrames = 2;
         public static double scanTimeoutMs = 7000;
         /** If this hive area has no (more) pollen to fill up, drive to the other hive and search there. */
         public static boolean pollenRelocateEnabled = true;
@@ -756,17 +757,39 @@ public abstract class Auto extends RobotOpMode {
                         }
                         boolean stillThere = sameBall != null;
 
-                        if (!finalApproach.get() && AutoTune.slowApproachEnabled && stillThere) {
+                        if (!finalApproach.get() && AutoTune.slowApproachEnabled) {
                             // Stage 1 done: we stopped at the pre-stop short of the ball by
-                            // design. Issue the short final segment from rest (slow by
-                            // Foresight braking over a short path) instead of counting a
-                            // pickup or giving up.
+                            // design. NEVER count a pickup here: if the ball's projection
+                            // merely shifted >6in during stage 1, the old same-ball check
+                            // phantom-counted it and burned the budget without intaking.
+                            // Proceed to the final segment toward the currently-nearest
+                            // un-ignored ball, or re-scan if sight was lost entirely.
+                            Pose nb = stillThere ? sameBall : null;
+                            if (nb == null) {
+                                for (Pose p : pollenFinder.pollens()) {
+                                    boolean ignored = false;
+                                    for (Pose ig : ignoredBalls) {
+                                        if (Math.hypot(p.x() - ig.x(), p.y() - ig.y()) < 4) { ignored = true; break; }
+                                    }
+                                    if (!ignored) { nb = p; break; }
+                                }
+                            }
+                            if (nb == null) {
+                                scanning.set(true);
+                                scanStep.set(0);
+                                settledFrames.set(0);
+                                scanStartNs.set(System.nanoTime());
+                                scanTargetHeading.set(follower.pose().heading());
+                                targetBall.set(null);
+                                return;
+                            }
+                            targetBall.set(nb);
                             finalApproach.set(true);
                             Pose curStop = follower.pose();
-                            double b2 = Math.atan2(tb.y() - curStop.y(), tb.x() - curStop.x());
+                            double b2 = Math.atan2(nb.y() - curStop.y(), nb.x() - curStop.x());
                             Pose finalStop = new Pose(
-                                    tb.x() - Math.cos(b2) * AutoTune.pollenStopShortIn,
-                                    tb.y() - Math.sin(b2) * AutoTune.pollenStopShortIn,
+                                    nb.x() - Math.cos(b2) * AutoTune.pollenStopShortIn,
+                                    nb.y() - Math.sin(b2) * AutoTune.pollenStopShortIn,
                                     b2);
                             if (Math.hypot(finalStop.x() - curStop.x(), finalStop.y() - curStop.y()) > 2) {
                                 follower.follow(pathTo(curStop, finalStop));
@@ -822,18 +845,17 @@ public abstract class Auto extends RobotOpMode {
                         }
                     }
                     if (ball == null) {
-                        // Visible un-ignored balls are gone: one more spin here before giving
-                        // up the stop (more may be beside/behind the robot, outside the strip).
-                        // If the re-scan already happened, or every visible ball is ignored,
-                        // this stop is exhausted.
-                        if (AutoTune.scanEnabled && arrivals.get() > 0 && !scanRestarted.get()) {
+                        // Visible un-ignored balls are gone: spin again to look beside/behind
+                        // the robot (demo-style continuous re-acquire). Repeatable after each
+                        // pickup; the scan itself blocks the stop when a full turn finds none.
+                        if (AutoTune.scanEnabled && arrivals.get() > 0) {
                             scanRestarted.set(true);
                             scanning.set(true);
                             scanStep.set(0);
                             settledFrames.set(0);
                             scanStartNs.set(System.nanoTime());
                             scanTargetHeading.set(follower.pose().heading());
-                        } else if (scanRestarted.get() || !ignoredBalls.isEmpty()) {
+                        } else if (!ignoredBalls.isEmpty()) {
                             blocked.set(true);
                         }
                         return;
@@ -868,7 +890,7 @@ public abstract class Auto extends RobotOpMode {
                         following.set(true);
                         stillCount.set(0);
                         targetBall.set(ball);
-                    } else if (stillCount.incrementAndGet() > 25) {
+                    } else if (stillCount.incrementAndGet() > 75) {
                         // Already at the (possibly clamped) stop and this ball is still just
                         // sitting there: intake missed it or it is unreachable from here.
                         // Ignore THIS ball and try the next one instead of ending the stop.
