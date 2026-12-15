@@ -58,7 +58,8 @@ public class GroundPollenFinder extends Mechanism {
          * detections on the Limelight, zero filtered in code.
          */
         public static double minGroundDistIn = 0;
-        public static double maxGroundDistIn = 48;
+        /** Far projections are wildly sensitive to pitch/height error at 30deg; cap closer targets. */
+        public static double maxGroundDistIn = 36;
         /**
          * Yellow pollen ONLY (this team's intent): recollect the pollen that was launched at
          * the hive and spilled back to the floor on tips. Staged nectar spills too, but is
@@ -199,7 +200,7 @@ public class GroundPollenFinder extends Mechanism {
         // Drop projections that land well off the 144x144 field (bad ray / wrong pitch).
         // Margin is generous: a misjudged height can throw a real projection a few
         // tens of inches past a wall without the ball being fake.
-        if (x < -24 || x > 168 || y < -24 || y > 168) { rejectBounds++; return null; }
+        if (x < -12 || x > 156 || y < -12 || y > 156) { rejectBounds++; return null; }
 
         // Middle-line rules: never chase a ball across the line (see GroundLimelightTune).
         if (!isOnAllianceSide(x, robot)) { rejectMidline++; return null; }
