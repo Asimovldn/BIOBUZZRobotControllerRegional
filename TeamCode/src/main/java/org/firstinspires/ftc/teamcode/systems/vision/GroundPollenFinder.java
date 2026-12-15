@@ -47,9 +47,14 @@ public class GroundPollenFinder extends Mechanism {
         public static double cameraHeightIn = 7;
         /** Downward pitch of the optical axis from horizontal, degrees. This robot's ground Limelight sits at 20deg down (70deg from vertical). */
         public static double cameraPitchDownDeg = 20;
-        /** Forward distance from robot centre to the lens, inches. */
-        public static double forwardOffsetIn = 8;
-        /** Left distance from robot centre to the lens, inches (0 if centred). */
+        /**
+         * Forward distance from robot centre to the lens, inches. This robot's lens sits just
+         * BEHIND centre (behind the intake), hence -1: the old +9 shifted every projection
+         * ~10in along the heading and approaches missed balls left/right as headings changed.
+         * Measure lens-to-centre with a tape and set the dashboard value to match.
+         */
+        public static double forwardOffsetIn = -1;
+        /** Left distance from robot centre to the lens, inches (0 if centred; measure if mounted off-centre). */
         public static double lateralLeftIn = 0;
         /**
          * Closest accepted ground distance from the lens foot. Was 4in: with H=8in and pitch
