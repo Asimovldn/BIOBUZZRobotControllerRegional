@@ -45,7 +45,7 @@ public class GroundPollenFinder extends Mechanism {
         public static int pollRateHz = 50;
         /** Lens height above the floor minus 1.4" (ball-centre offset), inches. */
         public static double cameraHeightIn = 8;
-        /** Downward pitch of the optical axis from horizontal, degrees. This robot's ground Limelight sits at 60. */
+        /** Downward pitch of the optical axis from horizontal, degrees. This robot's ground Limelight sits at 20deg down (70deg from vertical). */
         public static double cameraPitchDownDeg = 20;
         /** Forward distance from robot centre to the lens, inches. */
         public static double forwardOffsetIn = 9;

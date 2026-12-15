@@ -121,9 +121,11 @@ public abstract class Auto extends RobotOpMode {
         /** If this hive area has no (more) pollen to fill up, drive to the other hive and search there. */
         public static boolean pollenRelocateEnabled = true;
         /** Search pose = other opening offset this far toward our alliance wall, inches. */
-        public static double hiveSearchBackOffIn = 24;
+        public static double hiveSearchBackOffIn = 34;
         /** Search pose = other opening offset this far outward from field centre (y), inches. */
-        public static double hiveSearchOutwardIn = 12;
+        public static double hiveSearchOutwardIn = 16;
+        /** Shooting/search spots sit this far from the hive frame base (spots pulled toward the walls). */
+        public static double shootingSpotDistanceIn = 26;
         /**
          * Hive-frame obstacle clearance (Manual 9.6.1 frame base 49.46 x 38.95 in at field centre):
          * robot CENTRES stay at least this far outside the frame footprint on every dynamic drive
@@ -878,7 +880,7 @@ public abstract class Auto extends RobotOpMode {
 
     /**
      * Shooting spot on the middle tiles facing one hive end: centre clear of the frame base
-     * by {@code hiveClearanceIn} (south of the frame for Audience, north for Scoring),
+     * by {@code shootingSpotDistanceIn} (south of the frame for Audience, north for Scoring),
      * aligned with that cell's goal x, heading at the cell. Garden is too far to shoot from,
      * so blocks are shot from these spots (mirrored by alliance via the goal).
      */
@@ -888,7 +890,7 @@ public abstract class Auto extends RobotOpMode {
 
         boolean audience = compare(location, "Audience");
         double y = Context.FIELD_CENTER
-                + (audience ? -1 : 1) * (Context.HiveLocations.FRAME_HALF_DEPTH_IN + AutoTune.hiveClearanceIn);
+                + (audience ? -1 : 1) * (Context.HiveLocations.FRAME_HALF_DEPTH_IN + AutoTune.shootingSpotDistanceIn);
         double heading = Math.atan2(goal.y() - y, 0);
         return new Pose(goal.x(), y, heading);
     }
@@ -897,7 +899,7 @@ public abstract class Auto extends RobotOpMode {
     protected Pose sideShootingSpot() {
         boolean blue = runtime.GlobalAlliance == Context.Alliance.BLUE;
         double x = Context.FIELD_CENTER
-                + (blue ? 1 : -1) * (Context.HiveLocations.FRAME_HALF_WIDTH_IN + AutoTune.hiveClearanceIn);
+                + (blue ? 1 : -1) * (Context.HiveLocations.FRAME_HALF_WIDTH_IN + AutoTune.shootingSpotDistanceIn);
         return new Pose(x, Context.FIELD_CENTER, blue ? Math.PI : 0);
     }
 
