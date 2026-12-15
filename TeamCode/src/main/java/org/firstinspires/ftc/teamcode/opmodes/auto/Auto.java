@@ -123,6 +123,8 @@ public abstract class Auto extends RobotOpMode {
          * (chase, hive relocation, park), detouring around the alliance-side face when needed.
          */
         public static double hiveClearanceIn = 14.3;
+        /** Robot-centre target clamp inside the walls: stops never aim closer than this to a wall (no wall-beating). */
+        public static double fieldWallMarginIn = 12;
         // --- BIOBUZZ G407: never CONTROL more than 4 scoring elements ---
         public static int maxPossession = 4;
         /** Pre-loads contacting the robot at start (Manual G304.G: exactly 4). Software estimate only: no ball sensor in code. */
@@ -557,6 +559,16 @@ public abstract class Auto extends RobotOpMode {
         return Math.max(0, AutoTune.maxPossession - estimatedBalls - AutoTune.pollenAssumeCarrying);
     }
 
+    /** Clamps a robot-centre target inside the field walls (never aim a stop into a wall). */
+    protected Pose insideField(Pose target) {
+        if (target == null) return null;
+        double m = AutoTune.fieldWallMarginIn;
+        double maxCoord = 2 * Context.FIELD_CENTER - m;
+        double x = Math.max(m, Math.min(maxCoord, target.x()));
+        double y = Math.max(m, Math.min(maxCoord, target.y()));
+        return new Pose(x, y, target.heading());
+    }
+
     /** Clamps a drive target out of the inflated hive-frame obstacle (see Context.HiveLocations). */
     protected Pose outsideHive(Pose target) {
         return Context.HiveLocations.clampOutsideHiveFrame(
@@ -569,7 +581,7 @@ public abstract class Auto extends RobotOpMode {
      * straight segment would still clip it, the path detours via the alliance-side face.
      */
     protected Path pathTo(Pose cur, Pose target) {
-        Pose dest = outsideHive(target);
+        Pose dest = insideField(outsideHive(target));
         if (!Context.HiveLocations.segmentHitsHiveFrame(
                 cur.x(), cur.y(), dest.x(), dest.y(), AutoTune.hiveClearanceIn)) {
             return line(cur, dest).tangent();
@@ -630,6 +642,7 @@ public abstract class Auto extends RobotOpMode {
                     settledFrames.set(0);
                     scanStartNs.set(now);
                     scanTargetHeading.set(follower.pose().heading());
+                    ramp.set(ramp.off());
                     intake.setThrottle(1);
                 })
                 .setExecute(() -> {
@@ -691,10 +704,24 @@ public abstract class Auto extends RobotOpMode {
                             arrivals.incrementAndGet();
                             arrivalsOut.incrementAndGet();
                             estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
+                            targetBall.set(null);
                         }
                     }
 
                     Pose ball = pollenFinder.nearest();
+                    // Target stickiness: keep chasing the ball we already committed to while
+                    // it remains visible. Re-picking the nearest every replan makes the robot
+                    // dart between two balls as projected distances jitter (30deg far balls
+                    // swing by tens of inches between frames).
+                    Pose lockedBall = targetBall.get();
+                    if (lockedBall != null && ball != null) {
+                        for (Pose p : pollenFinder.pollens()) {
+                            if (Math.hypot(p.x() - lockedBall.x(), p.y() - lockedBall.y()) < 4) {
+                                ball = p;
+                                break;
+                            }
+                        }
+                    }
                     if (ball == null) {
                         // Visible balls are gone: one more spin here before giving up the
                         // stop (more may be beside/behind the robot, outside the strip).
@@ -832,7 +859,7 @@ public abstract class Auto extends RobotOpMode {
                     Pose cur = follower.pose();
                     // Hive-frame obstacle: pull the search pose outside the inflated footprint
                     // first (the old 16in backoff still put the robot's nose on the frame).
-                    if (search != null) search = outsideHive(search);
+                    if (search != null) search = insideField(outsideHive(search));
                     // x-midline rule applies to every search pose too; refuse rather than cross.
                     if (search == null || pollenFinder == null
                             || !pollenFinder.isOnAllianceSide(search.x(), cur)) {
@@ -949,8 +976,8 @@ public abstract class Auto extends RobotOpMode {
                                 driveToSearchPose(() -> {
                                     if (paths == null || paths.gardenPose == null) return null;
                                     Pose g = paths.gardenPose;
-                                    double ox = g.x() < Context.FIELD_CENTER ? 6 : -6;
-                                    double oy = g.y() < Context.FIELD_CENTER ? 6 : -6;
+                                    double ox = g.x() < Context.FIELD_CENTER ? 10 : -10;
+                                    double oy = g.y() < Context.FIELD_CENTER ? 10 : -10;
                                     return new Pose(g.x() + ox, g.y() + oy, g.heading());
                                 }),
                                 chasePollens(arrivals, seen),
