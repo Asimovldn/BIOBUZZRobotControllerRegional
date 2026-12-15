@@ -102,6 +102,13 @@ public abstract class Auto extends RobotOpMode {
          */
         public static double pollenStopShortIn = 11;
         /**
+         * Slowed final approach: drive to a pre-stop this far short of the chase stop, then a
+         * short final Pedro segment from rest. Foresight braking over a short segment caps peak
+         * speed, so the robot creeps into the ball instead of ramming it (or the wall behind it).
+         */
+        public static boolean slowApproachEnabled = true;
+        public static double slowApproachIn = 16;
+        /**
          * Spin-scan at each search stop: the 60deg-down ground Limelight only sees a narrow
          * strip ahead, so rotate in steps and chase anything that appears, instead of only
          * looking where the robot happens to face on arrival.
@@ -580,6 +587,21 @@ public abstract class Auto extends RobotOpMode {
      * hive-frame obstacle: the target is clamped outside the footprint first, and when the
      * straight segment would still clip it, the path detours via the alliance-side face.
      */
+    /**
+     * Pre-stop for a slowed approach: {@code dest} backed off along the approach direction by
+     * {@code slowApproachIn}. Stage 1 drives here (normal speed, obstacle-clamped via
+     * {@link #pathTo}); stage 2 is a short final segment from rest, whose Foresight braking
+     * profile limits peak speed — the robot creeps the last inches instead of ramming the
+     * ball, the hive frame, or the wall behind it.
+     */
+    protected Pose preStopFor(Pose cur, Pose dest) {
+        double dx = dest.x() - cur.x(), dy = dest.y() - cur.y();
+        double d = Math.hypot(dx, dy);
+        if (d < 1e-6) return dest;
+        double back = Math.min(AutoTune.slowApproachIn, d);
+        return new Pose(dest.x() - dx / d * back, dest.y() - dy / d * back, dest.heading());
+    }
+
     protected Path pathTo(Pose cur, Pose target) {
         Pose dest = insideField(outsideHive(target));
         if (!Context.HiveLocations.segmentHitsHiveFrame(
@@ -612,6 +634,7 @@ public abstract class Auto extends RobotOpMode {
         final AtomicInteger arrivals = new AtomicInteger();
         final AtomicInteger budget = new AtomicInteger();
         final AtomicBoolean following = new AtomicBoolean();
+        final AtomicBoolean finalApproach = new AtomicBoolean();
         final AtomicBoolean blocked = new AtomicBoolean();
         final AtomicInteger stillCount = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicReference<Pose> targetBall =
@@ -633,6 +656,7 @@ public abstract class Auto extends RobotOpMode {
                     arrivals.set(0);
                     budget.set(Math.min(AutoTune.pollenMaxTargets, possessionHeadroom()));
                     following.set(false);
+                    finalApproach.set(false);
                     blocked.set(false);
                     stillCount.set(0);
                     targetBall.set(null);
@@ -690,14 +714,36 @@ public abstract class Auto extends RobotOpMode {
                     if (follower.isBusy()) return;
 
                     if (following.getAndSet(false)) {
-                        // Only count a pickup if that ball is actually gone now. Arriving at a
-                        // projected/clamped stop does not mean the ball was picked (e.g. it sits
-                        // under the hive frame past the obstacle edge): count it and the loop
-                        // would chase the same phantom ball forever.
                         Pose tb = targetBall.get();
                         Pose nowNearest = pollenFinder.nearest();
                         boolean stillThere = tb != null && nowNearest != null
                                 && Math.hypot(nowNearest.x() - tb.x(), nowNearest.y() - tb.y()) < 3;
+
+                        if (!finalApproach.get() && AutoTune.slowApproachEnabled && stillThere) {
+                            // Stage 1 done: we stopped at the pre-stop short of the ball by
+                            // design. Issue the short final segment from rest (slow by
+                            // Foresight braking over a short path) instead of counting a
+                            // pickup or giving up.
+                            finalApproach.set(true);
+                            Pose curStop = follower.pose();
+                            double b2 = Math.atan2(tb.y() - curStop.y(), tb.x() - curStop.x());
+                            Pose finalStop = new Pose(
+                                    tb.x() - Math.cos(b2) * AutoTune.pollenStopShortIn,
+                                    tb.y() - Math.sin(b2) * AutoTune.pollenStopShortIn,
+                                    b2);
+                            if (Math.hypot(finalStop.x() - curStop.x(), finalStop.y() - curStop.y()) > 2) {
+                                follower.follow(pathTo(curStop, finalStop));
+                                following.set(true);
+                            } else {
+                                blocked.set(true);
+                            }
+                            return;
+                        }
+
+                        // Only count a pickup if that ball is actually gone now. Arriving at a
+                        // projected/clamped stop does not mean the ball was picked (e.g. it sits
+                        // under the hive frame past the obstacle edge): count it and the loop
+                        // would chase the same phantom ball forever.
                         if (stillThere) {
                             blocked.set(true);
                         } else {
@@ -705,6 +751,7 @@ public abstract class Auto extends RobotOpMode {
                             arrivalsOut.incrementAndGet();
                             estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
                             targetBall.set(null);
+                            finalApproach.set(false);
                         }
                     }
 
@@ -750,9 +797,18 @@ public abstract class Auto extends RobotOpMode {
                             bearing);
 
                     if (Math.hypot(stop.x() - cur.x(), stop.y() - cur.y()) > 2) {
-                        // Never nose into the hive frame for a ball under it: stop is clamped
-                        // to the obstacle edge and the path detours around the frame if needed.
-                        follower.follow(pathTo(cur, stop));
+                        // Slowed approach: far targets first drive to a pre-stop short of the
+                        // stop; the short final segment from rest is braking-limited (see
+                        // preStopFor). Near targets go direct (already a short segment).
+                        // pathTo also clamps the destination inside the walls and detours
+                        // around the hive frame, so neither can be rammed at speed.
+                        if (AutoTune.slowApproachEnabled && !finalApproach.get()
+                                && Math.hypot(stop.x() - cur.x(), stop.y() - cur.y()) > AutoTune.slowApproachIn) {
+                            follower.follow(pathTo(cur, preStopFor(cur, stop)));
+                        } else {
+                            follower.follow(pathTo(cur, stop));
+                            finalApproach.set(true);
+                        }
                         following.set(true);
                         stillCount.set(0);
                         targetBall.set(ball);
