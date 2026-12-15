@@ -655,6 +655,11 @@ public abstract class Auto extends RobotOpMode {
         final AtomicInteger stillCount = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicReference<Pose> targetBall =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        // Balls that survived a final approach at this stop (missed by the intake or
+        // unreachable past the obstacle edge): skip them instead of ending the whole
+        // stop after one ball - clustered balls project within a few inches of each
+        // other, so a naive still-there check misreads the NEXT ball as the missed one.
+        final java.util.ArrayList<Pose> ignoredBalls = new java.util.ArrayList<>();
         // Spin-scan state (see AutoTune.scanEnabled).
         final AtomicBoolean scanning = new AtomicBoolean();
         final AtomicBoolean scanRestarted = new AtomicBoolean();
@@ -676,6 +681,7 @@ public abstract class Auto extends RobotOpMode {
                     blocked.set(false);
                     stillCount.set(0);
                     targetBall.set(null);
+                    ignoredBalls.clear();
                     scanning.set(AutoTune.scanEnabled);
                     scanRestarted.set(false);
                     scanStep.set(0);
@@ -696,7 +702,15 @@ public abstract class Auto extends RobotOpMode {
 
                     if (scanning.get()) {
                         Pose cur0 = follower.pose();
-                        if (pollenFinder.hasPollen()) {
+                        boolean anyUnignored = false;
+                        for (Pose p : pollenFinder.pollens()) {
+                            boolean ignored = false;
+                            for (Pose ig : ignoredBalls) {
+                                if (Math.hypot(p.x() - ig.x(), p.y() - ig.y()) < 4) { ignored = true; break; }
+                            }
+                            if (!ignored) { anyUnignored = true; break; }
+                        }
+                        if (anyUnignored) {
                             // Ball in view: stop spinning and let the chase below drive to it.
                             scanning.set(false);
                             follower.hold(cur0);
@@ -731,9 +745,16 @@ public abstract class Auto extends RobotOpMode {
 
                     if (following.getAndSet(false)) {
                         Pose tb = targetBall.get();
-                        Pose nowNearest = pollenFinder.nearest();
-                        boolean stillThere = tb != null && nowNearest != null
-                                && Math.hypot(nowNearest.x() - tb.x(), nowNearest.y() - tb.y()) < 3;
+                        // Same-ball match with a 6in gate (projection jitter at 20deg is a
+                        // few inches; clustered balls are ~5in apart, so the old 3in-nearest
+                        // check misread the next ball as this one and ended the stop).
+                        Pose sameBall = null;
+                        if (tb != null) {
+                            for (Pose p : pollenFinder.pollens()) {
+                                if (Math.hypot(p.x() - tb.x(), p.y() - tb.y()) < 6) { sameBall = p; break; }
+                            }
+                        }
+                        boolean stillThere = sameBall != null;
 
                         if (!finalApproach.get() && AutoTune.slowApproachEnabled && stillThere) {
                             // Stage 1 done: we stopped at the pre-stop short of the ball by
@@ -756,12 +777,14 @@ public abstract class Auto extends RobotOpMode {
                             return;
                         }
 
-                        // Only count a pickup if that ball is actually gone now. Arriving at a
-                        // projected/clamped stop does not mean the ball was picked (e.g. it sits
-                        // under the hive frame past the obstacle edge): count it and the loop
-                        // would chase the same phantom ball forever.
+                        // Final segment done. If the same ball is still sitting there, the
+                        // intake missed it (or it is unreachable past the obstacle edge):
+                        // ignore THAT ball for this stop and keep collecting the others -
+                        // do not end the stop after a single ball.
                         if (stillThere) {
-                            blocked.set(true);
+                            ignoredBalls.add(sameBall);
+                            targetBall.set(null);
+                            finalApproach.set(false);
                         } else {
                             arrivals.incrementAndGet();
                             arrivalsOut.incrementAndGet();
@@ -771,23 +794,38 @@ public abstract class Auto extends RobotOpMode {
                         }
                     }
 
-                    Pose ball = pollenFinder.nearest();
+                    // Nearest visible ball that is not on this stop's ignore list. Finder
+                    // returns poses sorted nearest-first.
+                    Pose ball = null;
+                    for (Pose p : pollenFinder.pollens()) {
+                        boolean ignored = false;
+                        for (Pose ig : ignoredBalls) {
+                            if (Math.hypot(p.x() - ig.x(), p.y() - ig.y()) < 4) { ignored = true; break; }
+                        }
+                        if (!ignored) { ball = p; break; }
+                    }
                     // Target stickiness: keep chasing the ball we already committed to while
                     // it remains visible. Re-picking the nearest every replan makes the robot
-                    // dart between two balls as projected distances jitter (30deg far balls
+                    // dart between two balls as projected distances jitter (20deg far balls
                     // swing by tens of inches between frames).
                     Pose lockedBall = targetBall.get();
                     if (lockedBall != null && ball != null) {
                         for (Pose p : pollenFinder.pollens()) {
-                            if (Math.hypot(p.x() - lockedBall.x(), p.y() - lockedBall.y()) < 4) {
+                            boolean ignored = false;
+                            for (Pose ig : ignoredBalls) {
+                                if (Math.hypot(p.x() - ig.x(), p.y() - ig.y()) < 4) { ignored = true; break; }
+                            }
+                            if (!ignored && Math.hypot(p.x() - lockedBall.x(), p.y() - lockedBall.y()) < 4) {
                                 ball = p;
                                 break;
                             }
                         }
                     }
                     if (ball == null) {
-                        // Visible balls are gone: one more spin here before giving up the
-                        // stop (more may be beside/behind the robot, outside the strip).
+                        // Visible un-ignored balls are gone: one more spin here before giving
+                        // up the stop (more may be beside/behind the robot, outside the strip).
+                        // If the re-scan already happened, or every visible ball is ignored,
+                        // this stop is exhausted.
                         if (AutoTune.scanEnabled && arrivals.get() > 0 && !scanRestarted.get()) {
                             scanRestarted.set(true);
                             scanning.set(true);
@@ -795,6 +833,8 @@ public abstract class Auto extends RobotOpMode {
                             settledFrames.set(0);
                             scanStartNs.set(System.nanoTime());
                             scanTargetHeading.set(follower.pose().heading());
+                        } else if (scanRestarted.get() || !ignoredBalls.isEmpty()) {
+                            blocked.set(true);
                         }
                         return;
                     }
@@ -829,10 +869,13 @@ public abstract class Auto extends RobotOpMode {
                         stillCount.set(0);
                         targetBall.set(ball);
                     } else if (stillCount.incrementAndGet() > 25) {
-                        // Already at the (possibly clamped) stop and the ball is still just
-                        // sitting there: unreachable from here, give up this stop instead of
-                        // spinning until the chase timeout.
-                        blocked.set(true);
+                        // Already at the (possibly clamped) stop and this ball is still just
+                        // sitting there: intake missed it or it is unreachable from here.
+                        // Ignore THIS ball and try the next one instead of ending the stop.
+                        ignoredBalls.add(ball);
+                        targetBall.set(null);
+                        finalApproach.set(false);
+                        stillCount.set(0);
                     }
                 })
                 .setDone(() -> {
