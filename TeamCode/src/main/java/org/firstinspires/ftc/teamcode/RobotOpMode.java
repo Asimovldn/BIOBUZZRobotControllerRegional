@@ -48,6 +48,17 @@ public class RobotOpMode extends OpMode {
         return Context.Alliance.RED;
     }
 
+    /**
+     * Alliance of the POSE FRAME (paths + hive goal positions). Defaults to the OpMode
+     * alliance; Blue comp OpModes override this to RED (they run Red poses on the blue
+     * side - only the AprilTag cluster changes), while {@link #allianceForOpMode()} stays
+     * BLUE so webcam/turret tag selection follows the blue clusters. Poses are never
+     * reset/mirrored based on cluster alliance.
+     */
+    public Context.Alliance poseAlliance() {
+        return allianceForOpMode();
+    }
+
     /** The field is rotationally symmetric, BLUE starts on the opposite side so its nearest hive opening is "Scoring". */
     public String locationForOpMode() {
         return allianceForOpMode() == Context.Alliance.BLUE ? "Scoring" : "Audience";

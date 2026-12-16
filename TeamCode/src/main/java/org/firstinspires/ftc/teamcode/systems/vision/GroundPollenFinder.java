@@ -224,9 +224,10 @@ public class GroundPollenFinder extends Mechanism {
     public boolean isOnAllianceSide(double x, Pose robot) {
         if (!GroundLimelightTune.stayOnAllianceSide) return true;
         if (robot == null) return false;
-        Context.Alliance alliance = runtime == null ? null : runtime.GlobalAlliance;
-        boolean robotIsBlueSide = alliance == Context.Alliance.BLUE
-                || (alliance == null && robot.x() >= GroundLimelightTune.midlineXIn);
+        // Side in the POSE frame (where the robot centre currently is), not the OpMode/cluster
+        // alliance: Blue comp OpModes run Red poses (robot x<72 in frame) with blue clusters,
+        // and keying off GlobalAlliance there would reject every ball on the robot's own side.
+        boolean robotIsBlueSide = robot.x() >= GroundLimelightTune.midlineXIn;
         return robotIsBlueSide ? x > GroundLimelightTune.midlineXIn : x < GroundLimelightTune.midlineXIn;
     }
 

@@ -215,6 +215,16 @@ public abstract class Auto extends RobotOpMode {
         return "BASECLASS";
     }
 
+    /**
+     * Starting location follows the POSE frame, not the cluster alliance: Blue comp
+     * OpModes run Red poses (poseAlliance RED) with blue clusters, so their frame-relative
+     * start location is the same as Red's. No pose mirroring/reset for cluster changes.
+     */
+    @Override
+    public String locationForOpMode() {
+        return poseAlliance() == Context.Alliance.BLUE ? "Scoring" : "Audience";
+    }
+
     @Nullable
     public Command routine() {
         return null;
@@ -245,7 +255,7 @@ public abstract class Auto extends RobotOpMode {
         }
 
         paths = new Operator();
-        paths.mirrorPose(runtime);
+        if (poseAlliance() == Context.Alliance.BLUE) paths.mirrorPose(runtime);
         paths.build();
 
         follower.setPose(paths.startPose());
@@ -351,7 +361,7 @@ public abstract class Auto extends RobotOpMode {
 
     /** Points turret and ramp at the current goal and, when {@code autoSpin} is on, sets the flywheel speed. */
     protected void aim() {
-        Pose goal = locs.get();
+        Pose goal = Context.HiveLocations.get(poseAlliance(), runtime.location);
         String goalLocation = runtime.location;
 
         // During the tipped-hive extra volley only: aim where the tipped hive actually is.
@@ -369,7 +379,7 @@ public abstract class Auto extends RobotOpMode {
                 if (tagGoal != null) goal = tagGoal;
                 else {
                     goalLocation = Context.HiveLocations.opposite(runtime.location);
-                    Pose flipped = Context.HiveLocations.get(runtime.GlobalAlliance, goalLocation);
+                    Pose flipped = Context.HiveLocations.get(poseAlliance(), goalLocation);
                     if (flipped != null) goal = flipped;
                 }
             } else {
@@ -385,7 +395,7 @@ public abstract class Auto extends RobotOpMode {
                 && hiveCamera != null && hiveCamera.isReady()) {
             String upCell = hiveCamera.getTipCount() % 2 == 0
                     ? initialUpCell : Context.HiveLocations.opposite(initialUpCell);
-            Pose upGoal = Context.HiveLocations.get(runtime.GlobalAlliance, upCell);
+            Pose upGoal = Context.HiveLocations.get(poseAlliance(), upCell);
             if (upGoal != null) {
                 goal = upGoal;
                 goalLocation = upCell;
@@ -601,7 +611,7 @@ public abstract class Auto extends RobotOpMode {
     /** Clamps a drive target out of the inflated hive-frame obstacle (see Context.HiveLocations). */
     protected Pose outsideHive(Pose target) {
         return Context.HiveLocations.clampOutsideHiveFrame(
-                target, AutoTune.hiveClearanceIn, runtime.GlobalAlliance);
+                target, AutoTune.hiveClearanceIn, poseAlliance());
     }
 
     /**
@@ -632,7 +642,7 @@ public abstract class Auto extends RobotOpMode {
         }
         Pose via = Context.HiveLocations.hiveDetourWaypoint(
                 cur.x(), cur.y(), dest.x(), dest.y(),
-                AutoTune.hiveClearanceIn, runtime.GlobalAlliance);
+                AutoTune.hiveClearanceIn, poseAlliance());
         if (via == null) return line(cur, dest).tangent();
         return curve(cur, via, dest).tangent();
     }
@@ -958,10 +968,10 @@ public abstract class Auto extends RobotOpMode {
 
     /** Search pose in front of one hive opening (same alliance side of the x=72 midline). */
     protected Pose searchPoseFor(String location) {
-        Pose goal = Context.HiveLocations.get(runtime.GlobalAlliance, location);
+        Pose goal = Context.HiveLocations.get(poseAlliance(), location);
         if (goal == null) return null;
 
-        double side = runtime.GlobalAlliance == Context.Alliance.BLUE ? 1 : -1;
+        double side = poseAlliance() == Context.Alliance.BLUE ? 1 : -1;
         double x = goal.x() + side * AutoTune.hiveSearchBackOffIn;
         double y = goal.y() + (goal.y() < 72 ? -1 : 1) * AutoTune.hiveSearchOutwardIn;
         double heading = Math.atan2(goal.y() - y, goal.x() - x);
@@ -987,7 +997,7 @@ public abstract class Auto extends RobotOpMode {
      * so blocks are shot from these spots (mirrored by alliance via the goal).
      */
     protected Pose shootingSpotFor(String location) {
-        Pose goal = Context.HiveLocations.get(runtime.GlobalAlliance, location);
+        Pose goal = Context.HiveLocations.get(poseAlliance(), location);
         if (goal == null) return null;
 
         boolean audience = compare(location, "Audience");
@@ -999,7 +1009,7 @@ public abstract class Auto extends RobotOpMode {
 
     /** Side shooting/transit spot on the middle tiles beside the frame (alliance side), facing the hive centre. */
     protected Pose sideShootingSpot() {
-        boolean blue = runtime.GlobalAlliance == Context.Alliance.BLUE;
+        boolean blue = poseAlliance() == Context.Alliance.BLUE;
         double x = Context.FIELD_CENTER
                 + (blue ? 1 : -1) * (Context.HiveLocations.FRAME_HALF_WIDTH_IN + AutoTune.shootingSpotDistanceIn);
         return new Pose(x, Context.FIELD_CENTER, blue ? Math.PI : 0);
