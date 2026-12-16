@@ -75,8 +75,16 @@ public class HiveCamera extends Mechanism {
         // 0 disables. Calibrate gain up from ~0.3 if corrections look timid, down if jittery.
         public static double correctionGain = 0.6;
         public static double maxCorrectionDeg = 15;
-        /** True if the webcam rides on the turret (rotates with it); false if body-mounted. */
-        public static boolean webcamOnTurret = false;
+        /** True if the webcam rides on the turret (rotates with it); false if body-mounted. This robot: turret-mounted. */
+        public static boolean webcamOnTurret = true;
+        /**
+         * Alliance whose tag clusters the turret correction targets: "AUTO" (default) =
+         * the OpMode alliance, "RED"/"BLUE" = force that alliance, "ANY" = nearest hive tag.
+         * The team runs RED poses even on the blue side (poses are NOT mirrored/reset - only
+         * the physical AprilTag cluster changes), so set this to BLUE for blue-side runs
+         * with Red opmodes. Correction only; tip detection/scorable are unaffected.
+         */
+        public static String correctionAlliance = "AUTO";
     }
 
     private AprilTagProcessor processor;
@@ -157,8 +165,20 @@ public class HiveCamera extends Mechanism {
             lastClusterName = "";
             goalFresh = false;
             int[] goalIds = null;
-            if (runtime != null && runtime.GlobalAlliance != null && runtime.location != null) {
-                goalIds = Context.TagFamilies.get(runtime.GlobalAlliance, runtime.location);
+            boolean anyGoal = false;
+            if (runtime != null && runtime.location != null) {
+                // Correction alliance is independent of the OpMode alliance/poses: the team
+                // runs RED poses on the blue side too; only the physical cluster changes.
+                Context.Alliance corr = runtime.GlobalAlliance;
+                if (Tune.correctionAlliance != null) {
+                    String wanted = Tune.correctionAlliance.trim().toUpperCase();
+                    if (wanted.equals("RED")) corr = Context.Alliance.RED;
+                    else if (wanted.equals("BLUE")) corr = Context.Alliance.BLUE;
+                    else if (wanted.equals("ANY")) anyGoal = true;
+                }
+                if (corr != null) {
+                    goalIds = Context.TagFamilies.get(corr, runtime.location);
+                }
             }
 
             for (AprilTagDetection d : detections) {
@@ -189,7 +209,7 @@ public class HiveCamera extends Mechanism {
                 if (isScorable(d) && (bestScorable == null || d.ftcPose.range < bestScorable.ftcPose.range)) {
                     bestScorable = d;
                 }
-                boolean isGoal = d instanceof AprilTagClusterDetection;
+                boolean isGoal = d instanceof AprilTagClusterDetection || anyGoal;
                 if (!isGoal && goalIds != null && d instanceof AprilTagSingleDetection) {
                     int id = ((AprilTagSingleDetection) d).id;
                     for (int gid : goalIds) {
