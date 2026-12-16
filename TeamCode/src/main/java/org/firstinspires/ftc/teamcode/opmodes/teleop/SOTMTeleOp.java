@@ -138,6 +138,8 @@ public class SOTMTeleOp extends RobotOpMode {
         // if (goal != null) getTurret().setRangeHint(Math.hypot(goal.x() - pose.x(), goal.y() - pose.y()));
 
         Double visionAngle = getTurret().consumeVisionAngle();
+        Double camVision = webcamVisionAngleAbs();
+        if (visionAngle == null) visionAngle = camVision; // single-LL: webcam replaces Limelight fiducial bias feed
         if (visionAngle != null && goal != null && sotmEnabled) sotm.learnBias(visionAngle, pose, goal, runtime.location);
 
         shot = goal == null ? null : sotm.solve(pose, goal, runtime.location);
@@ -150,7 +152,7 @@ public class SOTMTeleOp extends RobotOpMode {
         }
 
         if (sotmEnabled && hasShot) {
-            getTurret().setTrackAngle(sotm.turretAngleDeg(shot));
+            getTurret().setTrackAngle(applyWebcamCorrection(sotm.turretAngleDeg(shot), camVision));
         }
 
         if (c.velUp) manualVelocity += 10;

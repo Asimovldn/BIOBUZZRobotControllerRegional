@@ -403,6 +403,8 @@ public abstract class Auto extends RobotOpMode {
         // turret.setRangeHit(Math.hypot(goal.x() - pose.x(), goal.y() - pose.y()));
 
         Double vision = turret.consumeVisionAngle();
+        Double camVision = webcamVisionAngleAbs();
+        if (vision == null) vision = camVision; // single-LL: webcam replaces Limelight fiducial bias feed
         if (vision != null && AutoTune.learnBias) sotm.learnBias(vision, pose, goal, goalLocation);
 
         ShotSolver.Solution solution = sotm.solve(pose, goal, goalLocation);
@@ -410,6 +412,7 @@ public abstract class Auto extends RobotOpMode {
         if (shot == null) return;
 
         turretCmd = sotm.turretAngleDeg(shot);
+        turretCmd = applyWebcamCorrection(turretCmd, camVision);
         turret.setTrackAngle(turretCmd);
 
         if (autoSpin) shooter.spinTo(shot.velocity);

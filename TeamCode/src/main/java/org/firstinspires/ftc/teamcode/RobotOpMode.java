@@ -9,6 +9,7 @@ import com.pedropathing.ivy.Command;
 import com.pedropathing.math.Pose;
 import com.qualcomm.robotcore.eventloop.opmode.OpMode;
 import com.qualcomm.robotcore.hardware.Gamepad;
+import com.qualcomm.robotcore.util.Range;
 
 import org.firstinspires.ftc.teamcode.pedro.Constants;
 import org.firstinspires.ftc.teamcode.systems.hardware.Ramp;
@@ -146,6 +147,36 @@ public class RobotOpMode extends OpMode {
 
     public void fieldCentric(Gamepad gmp) {
         drivetrain.fieldCentric(getFollower(), -gmp.left_stick_y, -gmp.left_stick_x, -gmp.right_stick_x);
+    }
+
+    /**
+     * Absolute turret angle (deg, robot-relative, +clockwise) that centres the nearest goal
+     * hive tags in the webcam, or null when no fresh goal-tag frame is available.
+     * Body-mounted webcam: {@code camYawRightDeg + bearing}. Turret-mounted: current turret
+     * angle + bearing (the camera rotates with the turret, so this is mount-aware).
+     */
+    protected Double webcamVisionAngleAbs() {
+        if (hiveCamera == null) return null;
+        Double bearing = hiveCamera.consumeGoalBearingRightDeg();
+        if (bearing == null) return null;
+        return HiveCamera.Tune.webcamOnTurret
+                ? turret.getAngle() + bearing
+                : HiveCamera.Tune.camYawRightDeg + bearing;
+    }
+
+    /**
+     * Blends a turret command toward {@code webcamAbsDeg} by the tuned gain, clamped to
+     * {@code maxCorrectionDeg} per update. Null webcam angle = command unchanged. This is
+     * the small continuous correction that keeps the turret on the goal tags between
+     * odometry/SOTM updates - and it also replaces the Limelight fiducial bias feed when
+     * the single Limelight is on the ground neural pipeline (see Auto.aim/teleop aim).
+     */
+    protected double applyWebcamCorrection(double turretCmdDeg, Double webcamAbsDeg) {
+        if (webcamAbsDeg == null || HiveCamera.Tune.correctionGain <= 0) return turretCmdDeg;
+        double delta = Util.wrapDeg(webcamAbsDeg - turretCmdDeg);
+        double corr = Range.clip(delta * HiveCamera.Tune.correctionGain,
+                -HiveCamera.Tune.maxCorrectionDeg, HiveCamera.Tune.maxCorrectionDeg);
+        return turretCmdDeg + corr;
     }
 
     @Override

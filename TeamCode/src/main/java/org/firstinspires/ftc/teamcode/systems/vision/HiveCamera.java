@@ -68,8 +68,15 @@ public class HiveCamera extends Mechanism {
         // point (AutoTune.tippedAimMode == 1); the tipped yes/no decision does not need them.
         public static double camForwardIn = 0;
         public static double camLeftIn = 0;
-        /** Optical-axis yaw from robot forward, degrees. Positive = turned right (clockwise). */
+        /** Optical-axis yaw from robot forward, degrees. Positive = turned right (clockwise). Body-mounted only. */
         public static double camYawRightDeg = 0;
+        // Webcam turret correction (RobotOpMode.applyWebcamCorrection): blend the SOTM turret
+        // command toward the goal tags' bearing by this gain, clamped to maxCorrectionDeg.
+        // 0 disables. Calibrate gain up from ~0.3 if corrections look timid, down if jittery.
+        public static double correctionGain = 0.6;
+        public static double maxCorrectionDeg = 15;
+        /** True if the webcam rides on the turret (rotates with it); false if body-mounted. */
+        public static boolean webcamOnTurret = false;
     }
 
     private AprilTagProcessor processor;
@@ -95,6 +102,11 @@ public class HiveCamera extends Mechanism {
     private double bestRoll = Double.NaN;
     private double bestRange = Double.NaN;
     private String lastClusterName = "";
+    // Goal-cluster bearing for turret correction (fresh once per changed camera frame).
+    private double goalBearingRightDeg = Double.NaN;
+    private double goalRangeIn = Double.NaN;
+    private String lastGoalKey = "";
+    private boolean goalFresh = false;
     private Pose tagAimPose = null;
     private Pose scorableAimPose = null;
     private boolean scorableFrame = false;
@@ -140,8 +152,14 @@ public class HiveCamera extends Mechanism {
 
             AprilTagDetection best = null;
             AprilTagDetection bestScorable = null;
+            AprilTagDetection bestGoal = null;
             double bestTilt = Double.NaN;
             lastClusterName = "";
+            goalFresh = false;
+            int[] goalIds = null;
+            if (runtime != null && runtime.GlobalAlliance != null && runtime.location != null) {
+                goalIds = Context.TagFamilies.get(runtime.GlobalAlliance, runtime.location);
+            }
 
             for (AprilTagDetection d : detections) {
                 if (d == null || d.ftcPose == null) continue;
@@ -171,6 +189,16 @@ public class HiveCamera extends Mechanism {
                 if (isScorable(d) && (bestScorable == null || d.ftcPose.range < bestScorable.ftcPose.range)) {
                     bestScorable = d;
                 }
+                boolean isGoal = d instanceof AprilTagClusterDetection;
+                if (!isGoal && goalIds != null && d instanceof AprilTagSingleDetection) {
+                    int id = ((AprilTagSingleDetection) d).id;
+                    for (int gid : goalIds) {
+                        if (gid == id) { isGoal = true; break; }
+                    }
+                }
+                if (isGoal && (bestGoal == null || d.ftcPose.range < bestGoal.ftcPose.range)) {
+                    bestGoal = d;
+                }
             }
 
             if (best == null) {
@@ -186,6 +214,25 @@ public class HiveCamera extends Mechanism {
             bestRange = best.ftcPose.range;
             seenTagId = best instanceof AprilTagSingleDetection
                     ? ((AprilTagSingleDetection) best).id : -2;
+
+            // Goal-cluster bearing (right +) for turret correction. Fresh once per changed
+            // camera frame so aim loops consuming faster than the camera don't reuse it.
+            if (bestGoal != null) {
+                double bearing = Math.toDegrees(Math.atan2(bestGoal.ftcPose.x, bestGoal.ftcPose.y));
+                String key = bestGoal instanceof AprilTagSingleDetection
+                        ? "s" + ((AprilTagSingleDetection) bestGoal).id : "c" + lastClusterName;
+                boolean changed = !key.equals(lastGoalKey) || Double.isNaN(goalBearingRightDeg)
+                        || Math.abs(bearing - goalBearingRightDeg) > 0.25
+                        || Math.abs(bestGoal.ftcPose.range - goalRangeIn) > 1.0;
+                goalBearingRightDeg = bearing;
+                goalRangeIn = bestGoal.ftcPose.range;
+                lastGoalKey = key;
+                if (changed) goalFresh = true;
+            } else {
+                goalBearingRightDeg = Double.NaN;
+                goalRangeIn = Double.NaN;
+                lastGoalKey = "";
+            }
 
             // Lock the upright baseline from the first sighting unless the user calibrated one.
             if (Tune.autoCalibrateBaseline && !Tune.baselineLockedByUser && !baselineLockedThisRun) {
@@ -336,6 +383,20 @@ public class HiveCamera extends Mechanism {
     /** Tag id of the closest hive tag; -2 for a cluster origin, -1 when nothing is seen. */
     public int getSeenTagId() { return seenTagId; }
     public String getLastClusterName() { return lastClusterName; }
+
+    /**
+     * Bearing to the nearest goal-cluster tag, degrees right of the webcam optical axis,
+     * consumed once per changed camera frame (null when no goal tag was just seen).
+     * For turret correction - see RobotOpMode.applyWebcamCorrection.
+     */
+    public Double consumeGoalBearingRightDeg() {
+        if (!goalFresh || Double.isNaN(goalBearingRightDeg)) return null;
+        goalFresh = false;
+        return goalBearingRightDeg;
+    }
+
+    public double getGoalBearingRightDeg() { return goalBearingRightDeg; }
+    public double getGoalRangeIn() { return goalRangeIn; }
 
     /** Last tag-derived aim point (scorable cell preferred), or null if stale (>1.5 s). */
     public Pose aimPose() {
