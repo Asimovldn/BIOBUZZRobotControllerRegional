@@ -24,7 +24,7 @@ public class TestGroundRed extends Auto {
 
     @Override
     public String code() {
-        return "C";
+        return "teste daora e foda";
     }
 
     @Override
