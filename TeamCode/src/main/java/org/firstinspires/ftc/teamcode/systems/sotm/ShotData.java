@@ -11,30 +11,40 @@ import java.io.IOException;
  * Distance in inches, flywheel velocity in ticks/s, time of flight in seconds.
  * Hood is fixed at Shooter.HOOD_DEG (70 deg).
  * 
- * These values are tuned for the simulator. Real robot values will differ.
+ * REAL ROBOT: HD Hex motor with 4:1 internal + 4:3 external to 600g flywheel.
+ * Encoder on motor shaft: 28 CPR * 4 (internal) = 112 CPR at motor output.
+ * Max motor output: 750 RPM -> 750/60 * 112 = 1400 ticks/sec.
+ * Flywheel: 4:3 reduction -> 562.5 RPM flywheel.
+ * 
+ * These values are for REAL ROBOT. Simulator values will differ.
  * Use the SOTMTeleOp to collect real robot data and update this table.
  */
 @Config
 public class ShotData {
     private ShotData() {}
 
-    /** distance (in), flywheel ticks/s, time of flight (s). The hood is fixed, see Shooter.HOOD_DEG. */
+    /** distance (in), flywheel velocity in ticks/s, time of flight (s).
+     *  Hood is fixed at Shooter.HOOD_DEG (70 deg).
+     *  Velocities in REAL motor encoder ticks/s (112 CPR at motor output).
+     *  Max velocity ~1400 ticks/sec (750 RPM motor output).
+     */
     public static void load(ShotTable table) {
-        // Simulator-tuned values (velocity in ticks/s, tof in seconds)
-        // Velocities include the +530/+550 offset from the original code
-        table.add(92.3, 1800, 1.2);    // Long range
-        table.add(82,   1770, 1.2);
-        table.add(71.4, 1720, 1.0);
-        table.add(69,   1700, 1.0);
-        table.add(60,   1680, 0.8);
-        table.add(55,   1675, 0.65);
-        table.add(43.7, 1625, 0.3);    // Close range
+        // REAL ROBOT values (velocity in motor encoder ticks/s, tof in seconds)
+        // These are PLACEHOLDER estimates - MUST be tuned on real robot!
+        // Format: distance (in), velocity (ticks/s), time of flight (s)
+        table.add(92.3, 1350, 1.15);   // Long range ~92in
+        table.add(82.0, 1280, 1.05);
+        table.add(72.0, 1200, 0.95);
+        table.add(62.0, 1120, 0.85);
+        table.add(55.0, 1050, 0.75);
+        table.add(48.0,  980, 0.65);
+        table.add(43.7,  930, 0.55);   // Close range ~44in
     }
 
     /**
      * Load shot table from a file on the robot controller.
      * File format: distance,velocity,tof (one per line)
-     * Example: 92.3,1800,1.2
+     * Example: 92.3,1350,1.15
      */
     public static void loadFromFile(ShotTable table, String filename) {
         try {

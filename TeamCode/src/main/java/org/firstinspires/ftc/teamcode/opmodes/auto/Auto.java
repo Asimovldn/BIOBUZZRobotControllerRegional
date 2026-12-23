@@ -57,12 +57,12 @@ public abstract class Auto extends RobotOpMode {
     public static class AutoTune {
         public static double readyTimeoutMs = 1000;
         public static double flowerRampMs = 80;
-        public static double feedMs = 600;
-        public static double shootMs = 1500;
-        public static double delayShootMs = 50;
-        public static double pathTimeoutMs = 2000;
-        public static double flowerTimeoutMs = 400;
-        public static double longPathTimeoutMs = 2500;
+        public static double feedMs = 900;
+        public static double shootMs = 2100;
+        public static double delayShootMs = 85;
+        public static double pathTimeoutMs = 2500;
+        public static double flowerTimeoutMs = 600;
+        public static double longPathTimeoutMs = 3500;
         public static double pathToleranceIn = 1.5;
         public static double handoffToleranceIn = 6;
         public static double pathToleranceDeg = 10;
@@ -181,20 +181,20 @@ public abstract class Auto extends RobotOpMode {
         // --- Tip loop: sweep for pollen, shoot blocks at the upward cell, repeat for more tips ---
         public static boolean tipLoopEnabled = true;
         /** Loop stage only starts with at least this many seconds left. */
-        public static double tipLoopMinSecLeft = 5;
+        public static double tipLoopMinSecLeft = 6;
         /** Loop is cut at this many seconds left (dynamic park + 3s endgame watcher take over after). */
-        public static double tipLoopCutSec = 0.5;
+        public static double tipLoopCutSec = 4.0;
         /** Full cycle repetitions (both hive ends per cycle; each end shoots its own block). */
-        public static int tipLoopMaxBlocks = 8;
+        public static int tipLoopMaxBlocks = 5;
         /** Intake dwell at cycle start to pull tile preloads into the shooter before shooting, ms. */
-        public static double preloadDwellMs = 300;
+        public static double preloadDwellMs = 800;
         /** Minimum carried balls to shoot a block (Manual: enough in the upward cell tips the hive). */
-        public static int tipMinBlockBalls = 4;
-        public static double tipBlockFeedMs = 1200;
+        public static int tipMinBlockBalls = 2;
+        public static double tipBlockFeedMs = 2400;
         /** Dry-feed wait inside a block shot: ends the feed this long after the last ball left. 500ms ended blocks mid-queue (2 of 4 balls fired). */
-        public static double tipBlockDryMs = 500;
+        public static double tipBlockDryMs = 1200;
         /** Let a tipped hive settle (spilled elements hit the floor, G409) before sweeping again, ms. */
-        public static double tipSettleMs = 300;
+        public static double tipSettleMs = 700;
         /** Third sweep stop (after both hive areas): the garden pose, where 4 pollen are staged. */
         public static boolean pollenSearchGarden = true;
         /** Aim by webcam tip parity during the loop (initial cell flipped once per confirmed tip). */
@@ -436,11 +436,18 @@ public abstract class Auto extends RobotOpMode {
 
         ShotSolver.Solution solution = sotm.solve(pose, goal, goalLocation);
         shot = solution.valid ? solution : null;
-        if (shot == null) return;
+        if (shot == null) {
+            System.out.printf("[DBG aim] t=%.2f NO SOLUTION dist=%.1f loc=%s%n", 
+                matchTimer.seconds(), pose.distance(goal), goalLocation);
+            return;
+        }
 
         turretCmd = sotm.turretAngleDeg(shot);
         turretCmd = applyWebcamCorrection(turretCmd, camVision);
         turret.setTrackAngle(turretCmd);
+
+        System.out.printf("[DBG aim] t=%.2f dist=%.1f vel=%.0f tof=%.2f valid=%s%n",
+                matchTimer.seconds(), shot.distance, shot.velocity, shot.tof, shot.valid);
 
         if (autoSpin) shooter.spinTo(shot.velocity);
     }
