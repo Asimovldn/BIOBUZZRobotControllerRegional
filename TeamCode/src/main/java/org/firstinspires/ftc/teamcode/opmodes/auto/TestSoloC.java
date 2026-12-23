@@ -10,27 +10,16 @@ import com.qualcomm.robotcore.eventloop.opmode.Autonomous;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Tip-loop-only test (Test Solo C): runs only the pollen-chase + tip-cycle routine,
- * but STARTS WITH PRELOADS (like Solo A) so the hive tips and spills floor pollen
- * for the chase to collect. This isolates the tip loop behavior without the fixed
- * flower/garden paths.
- * <p>
- * Exercises the full tipLoopRoutine():
- * <ul>
- *   <li>Preload dwell + shoot at upward-facing cell (webcam tip parity)</li>
- *   <li>Drive to nearest hive-end shooting spot (middle tiles)</li>
- *   <li>Spin-scan &amp; collect spilled floor pollen (chasePollens)</li>
- *   <li>Garden fallback if that end found nothing (once per cycle)</li>
- *   <li>Shoot a block at the upward-facing cell</li>
- *   <li>Transit to other end via side shooting spot, collecting perimeter pollen</li>
- *   <li>Repeat until time cut or no balls found</li>
- * </ul>
- * <p>
- * Endgame watcher is disabled so the tip loop runs the full 30 s.
- * <p>
- * Telemetry to watch:
- * {@code Pollens raw/seen}, {@code Pollen rejects}, {@code Balls carried (est.)},
- * {@code Tips confirmed} (from HiveCamera dual-cell tracking).
+ * Simplified tip-loop test: hardcoded sequence to verify pollen chase + tip tracking.
+ * <ol>
+ *   <li>Preload: shoot 4 at initial upward cell (Audience)</li>
+ *   <li>Drive to Audience pollen spot (8in from frame), collect spilled pollen</li>
+ *   <li>Shoot at Scoring (hive tipped once)</li>
+ *   <li>Drive to Scoring pollen spot, collect spilled pollen</li>
+ *   <li>Shoot at Audience (hive tipped twice)</li>
+ *   <li>Repeat until time expires</li>
+ * </ol>
+ * Uses longer timeouts for pollen collection.
  */
 @Autonomous(name = "Test Solo C", group = "Auto")
 public class TestSoloC extends Auto {
@@ -42,28 +31,43 @@ public class TestSoloC extends Auto {
 
     @Override
     public void start() {
-        // Disable endgame so the tip loop runs the full match duration
         boolean previous = AutoTune.endgameEnabled;
         AutoTune.endgameEnabled = false;
         super.start();
         AutoTune.endgameEnabled = previous;
+        AutoTune.pollenCollectionTimeoutMs = 15000;
     }
 
     @Nullable
     @Override
     public Command routine() {
         return sequential(
-                // Preload: dwell with intake on, then shoot at initial upward cell
+                // Preload: shoot at initial upward cell (Audience)
                 instant(() -> ramp.set(ramp.on())),
                 setIntake(1),
                 waitMs(AutoTune.preloadDwellMs),
                 setIntake(0),
                 shootTipBlock(),
 
-                // Tip loop with pollen chase + tip tracking
-                tipLoopRoutine(),
+                // Collect Audience spills (from first tip)
+                driveToSearchPoseNoHiveClamp(() -> pollenCollectionSpotFor("Audience")),
+                chasePollensWithTimeout(new java.util.concurrent.atomic.AtomicInteger(), new java.util.concurrent.atomic.AtomicBoolean(), AutoTune.pollenCollectionTimeoutMs),
 
-                // Final park (no extra shoot - endgame is disabled)
+                // Shoot at Scoring (hive tipped once)
+                shootTipBlock(),
+
+                // Collect Scoring spills
+                driveToSearchPoseNoHiveClamp(() -> pollenCollectionSpotFor("Scoring")),
+                chasePollensWithTimeout(new java.util.concurrent.atomic.AtomicInteger(), new java.util.concurrent.atomic.AtomicBoolean(), AutoTune.pollenCollectionTimeoutMs),
+
+                // Shoot at Audience (hive tipped twice)
+                shootTipBlock(),
+
+                // Collect Audience spills again
+                driveToSearchPoseNoHiveClamp(() -> pollenCollectionSpotFor("Audience")),
+                chasePollensWithTimeout(new java.util.concurrent.atomic.AtomicInteger(), new java.util.concurrent.atomic.AtomicBoolean(), AutoTune.pollenCollectionTimeoutMs),
+
+                // Final park
                 driveToParkPose(),
                 finishRoutine()
         );

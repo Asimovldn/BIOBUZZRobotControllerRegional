@@ -98,8 +98,8 @@ public abstract class Auto extends RobotOpMode {
         public static double pollenChaseTimeoutMs = 3000;
         /** Give up at one search stop when no pollen has been seen for this long (and we are not mid-drive). */
         public static double pollenNoSeeGiveUpMs = 1200;
-        /** Longer chase timeout for post-shot pollen collection at hive ends (drive + scan + intake). */
-        public static double pollenCollectionTimeoutMs = 8000;
+        /** Chase timeout for post-shot pollen collection at hive ends (drive + scan + intake). */
+        public static double pollenCollectionTimeoutMs = 3000;
         /** Balls to collect per chase stage before stopping on its own (also capped by possession, below). */
         public static int pollenMaxTargets = 6;
         /**
@@ -174,9 +174,9 @@ public abstract class Auto extends RobotOpMode {
         // --- Tip loop: sweep for pollen, shoot blocks at the upward cell, repeat for more tips ---
         public static boolean tipLoopEnabled = true;
         /** Loop stage only starts with at least this many seconds left. */
-        public static double tipLoopMinSecLeft = 6;
+        public static double tipLoopMinSecLeft = 18;
         /** Loop is cut at this many seconds left (dynamic park + 3s endgame watcher take over after). */
-        public static double tipLoopCutSec = 4.0;
+        public static double tipLoopCutSec = 3.0;
         /** Full cycle repetitions (both hive ends per cycle; each end shoots its own block). */
         public static int tipLoopMaxBlocks = 5;
         /** Intake dwell at cycle start to pull tile preloads into the shooter before shooting, ms. */
@@ -660,7 +660,16 @@ public abstract class Auto extends RobotOpMode {
     }
 
     protected Path pathTo(Pose cur, Pose target) {
-        Pose dest = insideField(outsideHive(target));
+        return pathToInternal(cur, target, true);
+    }
+
+    /** Variant that allows driving to the hive frame boundary (for pollen collection). */
+    protected Path pathToNoHiveClamp(Pose cur, Pose target) {
+        return pathToInternal(cur, target, false);
+    }
+
+    private Path pathToInternal(Pose cur, Pose target, boolean applyHiveClamp) {
+        Pose dest = applyHiveClamp ? insideField(outsideHive(target)) : insideField(target);
         if (!Context.HiveLocations.segmentHitsHiveFrame(
                 cur.x(), cur.y(), dest.x(), dest.y(), AutoTune.hiveClearanceIn)) {
             return line(cur, dest).tangent();
@@ -1082,6 +1091,15 @@ public abstract class Auto extends RobotOpMode {
 
     /** Dynamic drive to a pose supplied at execution time. Refuses targets across the x=72 midline. */
     protected Command driveToSearchPose(java.util.function.Supplier<Pose> targetSupplier) {
+        return driveToSearchPoseInternal(targetSupplier, true);
+    }
+
+    /** Variant that skips hive-frame obstacle clamping (for pollen collection spots at frame boundary). */
+    protected Command driveToSearchPoseNoHiveClamp(java.util.function.Supplier<Pose> targetSupplier) {
+        return driveToSearchPoseInternal(targetSupplier, false);
+    }
+
+    private Command driveToSearchPoseInternal(java.util.function.Supplier<Pose> targetSupplier, boolean applyHiveClamp) {
         final AtomicLong startNs = new AtomicLong();
         final java.util.concurrent.atomic.AtomicReference<Pose> target =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -1094,7 +1112,8 @@ public abstract class Auto extends RobotOpMode {
                     Pose cur = follower.pose();
                     // Hive-frame obstacle: pull the search pose outside the inflated footprint
                     // first (the old 16in backoff still put the robot's nose on the frame).
-                    if (search != null) search = insideField(outsideHive(search));
+                    if (search != null && applyHiveClamp) search = insideField(outsideHive(search));
+                    else if (search != null) search = insideField(search);
                     // x-midline rule applies to every search pose too; refuse rather than cross.
                     if (search == null || pollenFinder == null
                             || !pollenFinder.isOnAllianceSide(search.x(), cur)) {
@@ -1104,7 +1123,7 @@ public abstract class Auto extends RobotOpMode {
                     target.set(search);
                     if (Math.hypot(search.x() - cur.x(), search.y() - cur.y())
                             > AutoTune.handoffToleranceIn) {
-                        follower.follow(pathTo(cur, search));
+                        follower.follow(applyHiveClamp ? pathTo(cur, search) : pathToNoHiveClamp(cur, search));
                     }
                 })
                 .setExecute(() -> { })
@@ -1229,10 +1248,11 @@ public abstract class Auto extends RobotOpMode {
 
                 // After shooting, drive closer to hive (8in from frame) to collect spilled pollen
                 // The shooting spot (26in) is too far for ground camera to see spills at cell mouth.
+                // Skip hive-frame clamp: pollen collection spots sit at the frame boundary (8in out).
                 // Use longer timeout (8s) for drive + scan + intake at collection spot.
                 onlyIf(() -> AutoTune.pollenChaseEnabled && finderReady() && possessionHeadroom() > 0,
                         sequential(
-                                driveToSearchPose(() -> pollenCollectionSpotFor(endLoc.get())),
+                                driveToSearchPoseNoHiveClamp(() -> pollenCollectionSpotFor(endLoc.get())),
                                 chasePollensWithTimeout(arrivals, seen, AutoTune.pollenCollectionTimeoutMs)
                         )),
 
