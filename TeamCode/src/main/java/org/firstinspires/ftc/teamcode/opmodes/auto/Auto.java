@@ -55,53 +55,53 @@ public abstract class Auto extends RobotOpMode {
 
     @Config
     public static class AutoTune {
-        public static double readyTimeoutMs = 1500;
-        public static double flowerRampMs = 120;
-        public static double feedMs = 900;
-        public static double shootMs = 2100;
-        public static double delayShootMs = 85;
-        public static double pathTimeoutMs = 2500;
-        public static double flowerTimeoutMs = 600;
-        public static double longPathTimeoutMs = 3500;
+        public static double readyTimeoutMs = 1000;
+        public static double flowerRampMs = 80;
+        public static double feedMs = 600;
+        public static double shootMs = 1500;
+        public static double delayShootMs = 50;
+        public static double pathTimeoutMs = 2000;
+        public static double flowerTimeoutMs = 400;
+        public static double longPathTimeoutMs = 2500;
         public static double pathToleranceIn = 1.5;
         public static double handoffToleranceIn = 6;
         public static double pathToleranceDeg = 10;
-        public static double finalExtraFeedMs = 1200;
-        public static double gardenDwellMs = 300;
+        public static double finalExtraFeedMs = 800;
+        public static double gardenDwellMs = 200;
         /** Pollen taken per flower/garden pickup (Manual 10.3 staging: 4 per flower/garden). */
         public static int flowerPickupBalls = 4;
         public static int gardenPickupBalls = 4;
-        public static double turretReadyDeg = 1.25;
+        public static double turretReadyDeg = 1.0;
         /** Once a volley's feeder has started, it only pauses when aim error exceeds this (deg): avoids relay chatter on turret jitter. */
-        public static double feedAimReleaseDeg = 15.0;
+        public static double feedAimReleaseDeg = 12.0;
         public static boolean earlyFinish = true;
         public static boolean holdAfterPath = true;
         public static boolean keepSpinning = true;
         public static boolean learnBias = true;
         public static double autoSeconds = 30;
-        public static double parkReserveSec = 3.5;
-        public static double flowerMinSec = 13;
-        public static double spinDownTimeoutMs = 1200;
+        public static double parkReserveSec = 2.5;
+        public static double flowerMinSec = 10;
+        public static double spinDownTimeoutMs = 800;
         public static boolean shotDetect = true;
         public static int balls = 4;
-        public static double minFeedMs = 700;
-        public static double shotSettleMs = 120;
-        public static double dryFeedMs = 1200;
-        public static double turretReachMarginDeg = 8;
-        public static double turretComfortDeg = 120;
-        public static double faceToleranceDeg = 8;
-        public static double faceTimeoutMs = 900;
+        public static double minFeedMs = 500;
+        public static double shotSettleMs = 80;
+        public static double dryFeedMs = 800;
+        public static double turretReachMarginDeg = 6;
+        public static double turretComfortDeg = 100;
+        public static double faceToleranceDeg = 6;
+        public static double faceTimeoutMs = 600;
         // --- Ground Limelight (Hive Vision) pollen chase ---
         public static boolean pollenChaseEnabled = true;
         /** Stage only starts with at least this many seconds left (gated() also parks it at parkReserveSec). */
-        public static double pollenMinSecLeft = 9;
-        public static double pollenChaseTimeoutMs = 3000;
+        public static double pollenMinSecLeft = 7;
+        public static double pollenChaseTimeoutMs = 2000;
         /** Give up at one search stop when no pollen has been seen for this long (and we are not mid-drive). */
-        public static double pollenNoSeeGiveUpMs = 1200;
+        public static double pollenNoSeeGiveUpMs = 800;
         /** Chase timeout for post-shot pollen collection at hive ends (drive + scan + intake). */
-        public static double pollenCollectionTimeoutMs = 3000;
+        public static double pollenCollectionTimeoutMs = 8000;
         /** Balls to collect per chase stage before stopping on its own (also capped by possession, below). */
-        public static int pollenMaxTargets = 6;
+        public static int pollenMaxTargets = 10;
         /**
          * Stop this far short of the ball centre so the intake mouth reaches it, inches.
          * Approx (centre-to-intake-mouth distance) - ball radius: mouth must actually reach
@@ -113,51 +113,51 @@ public abstract class Auto extends RobotOpMode {
          */
         public static double pollenStopShortIn = 14;
         /** Stationary intake dwell at each ball stop before judging pickup success, ms. */
-        public static double intakeDwellMs = 2500;
+        public static double intakeDwellMs = 1500;
         /**
          * Slowed final approach: drive to a pre-stop this far short of the chase stop, then a
          * short final Pedro segment from rest. Foresight braking over a short segment caps peak
          * speed, so the robot creeps into the ball instead of ramming it (or the wall behind it).
          */
         public static boolean slowApproachEnabled = true;
-        public static double slowApproachIn = 16;
+        public static double slowApproachIn = 12;
         /**
          * Minimum drive distance (inches) before switching to dwell-at-ball.
          * Was 2in: with pollenStopShortIn=14 and collection spot at ~11.5in from ball,
          * robot stops 1.5in short and dwells instead of driving the last critical inches.
-         * Reduce to 0.5in to ensure robot reaches the intake-optimal position.
+         * Reduce to 0.3in to ensure robot reaches the intake-optimal position.
          */
-        public static double minDriveToBallIn = 0.5;
+        public static double minDriveToBallIn = 0.3;
         /**
          * Spin-scan at each search stop: rotate in steps and chase anything that appears,
          * instead of only looking where the robot happens to face on arrival. Repeats after
          * each pickup (demo-style continuous re-acquire) until the stop budget/timeout.
          */
         public static boolean scanEnabled = true;
-        public static int scanSteps = 12;
-        public static double scanStepToleranceDeg = 12;
-        public static int scanSettleFrames = 2;
-        public static double scanTimeoutMs = 7000;
+        public static int scanSteps = 8;
+        public static double scanStepToleranceDeg = 15;
+        public static int scanSettleFrames = 1;
+        public static double scanTimeoutMs = 5000;
         /** If this hive area has no (more) pollen to fill up, drive to the other hive and search there. */
         public static boolean pollenRelocateEnabled = true;
         /** Search pose = other opening offset this far toward our alliance wall, inches. */
-        public static double hiveSearchBackOffIn = 34;
+        public static double hiveSearchBackOffIn = 28;
         /** Search pose = other opening offset this far outward from field centre (y), inches. */
-        public static double hiveSearchOutwardIn = 16;
+        public static double hiveSearchOutwardIn = 12;
         /** Shooting/search spots sit this far from the hive frame base (spots pulled toward the walls). */
-        public static double shootingSpotDistanceIn = 26;
+        public static double shootingSpotDistanceIn = 22;
         /**
          * Hive-frame obstacle clearance (Manual 9.6.1 frame base 49.46 x 38.95 in at field centre):
          * robot CENTRES stay at least this far outside the frame footprint on every dynamic drive
          * (chase, hive relocation, park), detouring around the alliance-side face when needed.
          */
-        public static double hiveClearanceIn = 14.3;
+        public static double hiveClearanceIn = 12;
         /**
          * Robot-centre target clamp inside the walls: stops never aim closer than this to a wall.
          * Must exceed the robot's furthest extent from centre (nose + ramp) or the nose touches
          * the wall before the centre can reach the stop and the follower rams it indefinitely.
          */
-        public static double fieldWallMarginIn = 20;
+        public static double fieldWallMarginIn = 18;
         // --- BIOBUZZ G407: never CONTROL more than 4 scoring elements ---
         public static int maxPossession = 4;
         /** Pre-loads contacting the robot at start (Manual G304.G: exactly 4). Software estimate only: no ball sensor in code. */
@@ -181,20 +181,20 @@ public abstract class Auto extends RobotOpMode {
         // --- Tip loop: sweep for pollen, shoot blocks at the upward cell, repeat for more tips ---
         public static boolean tipLoopEnabled = true;
         /** Loop stage only starts with at least this many seconds left. */
-        public static double tipLoopMinSecLeft = 18;
+        public static double tipLoopMinSecLeft = 5;
         /** Loop is cut at this many seconds left (dynamic park + 3s endgame watcher take over after). */
-        public static double tipLoopCutSec = 3.0;
+        public static double tipLoopCutSec = 0.5;
         /** Full cycle repetitions (both hive ends per cycle; each end shoots its own block). */
-        public static int tipLoopMaxBlocks = 5;
+        public static int tipLoopMaxBlocks = 8;
         /** Intake dwell at cycle start to pull tile preloads into the shooter before shooting, ms. */
-        public static double preloadDwellMs = 800;
+        public static double preloadDwellMs = 300;
         /** Minimum carried balls to shoot a block (Manual: enough in the upward cell tips the hive). */
-        public static int tipMinBlockBalls = 2;
-        public static double tipBlockFeedMs = 2400;
+        public static int tipMinBlockBalls = 4;
+        public static double tipBlockFeedMs = 1200;
         /** Dry-feed wait inside a block shot: ends the feed this long after the last ball left. 500ms ended blocks mid-queue (2 of 4 balls fired). */
-        public static double tipBlockDryMs = 1200;
+        public static double tipBlockDryMs = 500;
         /** Let a tipped hive settle (spilled elements hit the floor, G409) before sweeping again, ms. */
-        public static double tipSettleMs = 700;
+        public static double tipSettleMs = 300;
         /** Third sweep stop (after both hive areas): the garden pose, where 4 pollen are staged. */
         public static boolean pollenSearchGarden = true;
         /** Aim by webcam tip parity during the loop (initial cell flipped once per confirmed tip). */

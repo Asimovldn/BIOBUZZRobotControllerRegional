@@ -45,16 +45,25 @@ public class RedSoloA extends Auto {
 
                 flowerRoutine("Scoring"),
 
+                // Garden pickup for extra 4 pollen - do this QUICKLY
+                instant(() -> ramp.set(ramp.off())),
+                followPath("preGarden"),
                 setIntake(1),
-                waitMs(300),
-                shootTipAware(),
+                instant(() -> ramp.set(ramp.off())),
+                followPath("toGarden"),
+                waitMs(150),  // Garden dwell - collect 4 pollen
+                instant(() -> estimatedBalls = Math.min(AutoTune.maxPossession,
+                        estimatedBalls + AutoTune.gardenPickupBalls)),
+                instant(() -> ramp.set(ramp.on())),
+                followPath("backupGarden"),
+                setIntake(1),
+                instant(() -> ramp.set(ramp.off())),
+                followPath("toGarden"),
 
-                // Tip cycle straight from the scoring-flower press pose (backupScoring drive
-                // cut: it only repositioned for the old fixed park path). Cuts ~1-2s.
+                // Tip loop starts immediately with 4 garden balls - will shoot first volley then collect more
                 tipLoopRoutine(),
 
-                // Dynamic park from wherever the cycle ended. Post-park shot cut: the 3s
-                // endgame watcher dumps leftovers from park anyway.
+                // Dynamic park from wherever the cycle ended
                 driveToParkPose(),
                 stopSpinUnlessKept(),
                 setIntake(0)
