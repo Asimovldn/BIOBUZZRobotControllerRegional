@@ -73,7 +73,7 @@ public abstract class Auto extends RobotOpMode {
         public static int gardenPickupBalls = 4;
         public static double turretReadyDeg = 1.25;
         /** Once a volley's feeder has started, it only pauses when aim error exceeds this (deg): avoids relay chatter on turret jitter. */
-        public static double feedAimReleaseDeg = 8.0;
+        public static double feedAimReleaseDeg = 15.0;
         public static boolean earlyFinish = true;
         public static boolean holdAfterPath = true;
         public static boolean keepSpinning = true;
@@ -1232,6 +1232,26 @@ public abstract class Auto extends RobotOpMode {
         );
     }
 
+    /** Shoot with tip-aware aiming (uses webcam tip parity to pick upward cell). */
+    protected Command shootTipAware(double ms, int expectedBalls, double dryMs) {
+        return sequential(
+                instant(() -> {
+                    tipLoopAimActive = true;
+                    ramp.set(ramp.on());
+                }),
+                spin(true),
+                shoot(ms, expectedBalls, dryMs),
+                instant(() -> tipLoopAimActive = false),
+                waitMs(AutoTune.tipSettleMs),
+                stopSpinUnlessKept()
+        );
+    }
+
+    /** Default tip-aware shoot with tuned timings. */
+    protected Command shootTipAware() {
+        return shootTipAware(AutoTune.tipBlockFeedMs, AutoTune.maxPossession, AutoTune.tipBlockDryMs);
+    }
+
     /**
      * One hive end of the tip cycle, at execution-time location {@code locSupplier}:
      * drive to that end's middle-tile shooting spot (outside route around the frame),
@@ -1670,6 +1690,11 @@ public abstract class Auto extends RobotOpMode {
             telemetry.addData("Goal distance", shot.distance);
             telemetry.addData("Turret err", turret.getError());
             telemetry.addData("Turret cmd", turretCmd);
+            telemetry.addData("SOTM lead (in)", shot.leadIn);
+            telemetry.addData("SOTM tof (s)", "%.3f", shot.tof);
+            telemetry.addData("SOTM vel (t/s)", "%.0f", shot.velocity);
+            telemetry.addData("SOTM bias (deg)", "%.1f", sotm.bias());
+            telemetry.addData("SOTM vx/vy", "%.1f/%.1f", sotm.vx(), sotm.vy());
         }
 
         telemetry.addData("Shots", shooter.shotCount());

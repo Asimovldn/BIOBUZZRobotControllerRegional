@@ -29,6 +29,8 @@ public class ShotSolver {
 
     public double damp = 0.5;
 
+    /** Whether to use the solver's internal tuning parameters */
+    public boolean useInternalTuning = true;
 
     @Config
     public static class SolverTune {
@@ -39,13 +41,23 @@ public class ShotSolver {
         public static double rightX = -1;
         public static double rightY = 0;
         public static double velocityGain = 1;
+        
+        // New tunable parameters
+        public static double minDistance = 10;          // minimum distance to trust the table
+        public static double maxDistance = 120;         // maximum distance to trust the table
+        public static double velocityScale = 1.0;       // scale factor for velocity
+        public static double tofScale = 1.0;            // scale factor for time of flight
+        public static boolean useBallisticTof = true;   // whether to use ballistic ToF
     }
 
     /* TODO: quando andando de lado em máxima velocidade, a mira está até correta,
     mas falta velocidade na bola, averiguar do porque dessa resenha */
 
     private static double tofFor(ShotTable.Entry e, double distance) {
-        return SolverTune.ballisticTof ? ShotTable.ballisticTof(distance) : e.tof;
+        if (SolverTune.useBallisticTof) {
+            return ShotTable.ballisticTof(distance) * SolverTune.tofScale;
+        }
+        return e.tof * SolverTune.tofScale;
     }
 
     public ShotSolver(ShotTable table) {
@@ -83,6 +95,10 @@ public class ShotSolver {
 
         double ax = tx, ay = ty;
         double d = Math.hypot(ax - sx, ay - sy);
+        
+        // Clamp distance to valid range
+        d = Math.max(SolverTune.minDistance, Math.min(SolverTune.maxDistance, d));
+        
         ShotTable.Entry e = table.get(d);
         double tof = tofFor(e, d);
 
@@ -98,6 +114,7 @@ public class ShotSolver {
             ax = tx - lx;
             ay = ty - ly;
             d = Math.hypot(ax - sx, ay - sy);
+            d = Math.max(SolverTune.minDistance, Math.min(SolverTune.maxDistance, d));
             e = table.get(d);
             tof += damp * (tofFor(e, d) - tof);
         }
@@ -107,7 +124,7 @@ public class ShotSolver {
         s.fieldAngle = Math.atan2(ay - sy, ax - sx);
         s.launchHeading = h;
         s.distance = d;
-        s.velocity = e.velocity + Math.abs(e.velocity * getVelocityMultiplier(new Pose(x, y), new Pose(ax, ay), vx, vy));
+        s.velocity = (e.velocity + Math.abs(e.velocity * getVelocityMultiplier(new Pose(x, y), new Pose(ax, ay), vx, vy))) * SolverTune.velocityScale;
         s.hood = e.hood;
         s.tof = tof;
         s.aimX = ax;

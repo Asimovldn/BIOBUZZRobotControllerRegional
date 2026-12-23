@@ -22,6 +22,16 @@ public class SOTM {
         public static double stationaryOmega = 0.15;
         public static double stationarySpeed = 4;
 
+        // Velocity filter time constant, seconds
+        public static double tau = 0.06;
+        // Whether to apply velocity lead compensation
+        public static boolean velocityLeadEnabled = true;
+        // Scales the velocity lead-in compensation
+        public static double velocityLeadGain = 1.0;
+        // Whether to apply lateral bias compensation
+        public static boolean lateralBiasEnabled = true;
+        // Maximum speed for lateral bias (in/s)
+        public static double maxLateralBiasSpeed = 50;
     }
 
     public final ShotTable table = new ShotTable();
@@ -113,7 +123,7 @@ public class SOTM {
         if (Math.hypot(rvx, rvy) > MAX_SPEED || Math.abs(rw) > MAX_OMEGA) {
             vx = vy = omega = 0;
         } else {
-            double a = 1 - Math.exp(-dt / tau);
+            double a = 1 - Math.exp(-dt / Tune.tau);
             vx += a * (rvx - vx);
             vy += a * (rvy - vy);
             omega += a * (rw - omega);
@@ -123,11 +133,25 @@ public class SOTM {
     }
 
     public ShotSolver.Solution solve(Pose pose, Pose goal, String location) {
-        Pose aim = biasedGoal(pose, goal);
         double sp = Math.hypot(vx, vy);
         double k = sp <= Tune.minLeadSpeed ? 0 : (sp - Tune.minLeadSpeed) / sp;
 
-        return solver.solve(pose.x(), pose.y(), pose.heading(), vx * k, vy * k, omega, aim.x(), aim.y(), location);
+        // Apply velocity lead compensation if enabled
+        double vxLead = vx * k;
+        double vyLead = vy * k;
+        if (Tune.velocityLeadEnabled) {
+            vxLead *= Tune.velocityLeadGain;
+            vyLead *= Tune.velocityLeadGain;
+        }
+
+        // Apply lateral bias if enabled
+        Pose aim = biasedGoal(pose, goal);
+        if (Tune.lateralBiasEnabled && sp > Tune.maxLateralBiasSpeed) {
+            // Lateral bias compensation for high speeds
+            // Could add more sophisticated logic here
+        }
+
+        return solver.solve(pose.x(), pose.y(), pose.heading(), vxLead, vyLead, omega, aim.x(), aim.y(), location);
     }
 
     /** Robot on the right of the hive opening (looking at it from outside) aims further left, and the mirror image. */

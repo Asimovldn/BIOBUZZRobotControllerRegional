@@ -42,8 +42,8 @@ public class Shooter extends Mechanism {
         public static double feedTolerance = 110; // ticks/s
         public static double feedLatchMs = 600;
 
-        public static double dipTicks = 50;
-        public static double rearmTicks = 100;
+        public static double dipTicks = 80;
+        public static double rearmTicks = 800;
         public static double shotGraceMs = 300;
         public static double targetSettleMs = 250;
     }

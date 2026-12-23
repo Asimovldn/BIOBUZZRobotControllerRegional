@@ -47,10 +47,7 @@ public class RedSoloA extends Auto {
 
                 setIntake(1),
                 waitMs(300),
-                spin(true),
-                shoot(AutoTune.shootMs + AutoTune.finalExtraFeedMs),
-                setIntake(1),
-                stopSpinUnlessKept(),
+                shootTipAware(),
 
                 // Tip cycle straight from the scoring-flower press pose (backupScoring drive
                 // cut: it only repositioned for the old fixed park path). Cuts ~1-2s.
