@@ -22,7 +22,7 @@ import java.util.List;
  * offset from the Hive Vision tuning guide (height = lens height &minus; 1.4" ball-centre offset,
  * pitch ~20-30&deg; down, height 12-16").
  *
- * <p>On this robot there is a <b>single</b> Limelight ({@code "Ethernet Device"}) at 60&deg; down:
+ * <p>On this robot there is a <b>single</b> Limelight ({@code "Ethernet Device"}) at 20&deg; down:
  * the finder switches it to the neural pipeline, and Turret stands down from pipeline switching
  * in that mode (fiducial bias learning off, odometry aim retained). If {@link GroundLimelightTune#limelightName}, the pipeline, or the mount
  * numbers are wrong this class disables itself / reports {@link #status()} instead of crashing, and
@@ -32,7 +32,7 @@ public class GroundPollenFinder extends Mechanism {
 
     // NOTE: this config class was renamed from LimelightTune on purpose. FTC Dashboard persists
     // @Config values on the RC keyed by class name, and the old saved set still held
-    // cameraPitchDownDeg=25 while the physical mount is 60deg down - every detection was then
+    // cameraPitchDownDeg=25 while the physical mount is 20deg down - every detection was then
     // angle-rejected. The new name orphans the stale saved values so these defaults apply on
     // deploy. Tune from the GroundLimelightTune section in the dashboard from now on.
     @Config
@@ -58,7 +58,7 @@ public class GroundPollenFinder extends Mechanism {
         public static double lateralLeftIn = 0;
         /**
          * Closest accepted ground distance from the lens foot. Was 4in: with H=8in and pitch
-         * 60deg the whole visible strip is only ~0-13in ahead of the lens, and that rejected
+         * 20deg the whole visible strip is only ~0-13in ahead of the lens, and that rejected
          * every ball in the lower half of the image (e.g. right at the intake) - raw
          * detections on the Limelight, zero filtered in code.
          */

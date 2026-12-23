@@ -183,12 +183,28 @@ public class RobotOpMode extends OpMode {
      * the single Limelight is on the ground neural pipeline (see Auto.aim/teleop aim).
      */
     protected double applyWebcamCorrection(double turretCmdDeg, Double webcamAbsDeg) {
-        if (webcamAbsDeg == null || HiveCamera.Tune.correctionGain <= 0) return turretCmdDeg;
-        double delta = Util.wrapDeg(webcamAbsDeg - turretCmdDeg);
+        if (HiveCamera.Tune.correctionGain <= 0) return turretCmdDeg;
+        long now = System.nanoTime();
+        if (webcamAbsDeg != null) {
+            webcamAbsHeldDeg = webcamAbsDeg;
+            webcamAbsStampNs = now;
+        } else if (webcamAbsStampNs == 0
+                || now - webcamAbsStampNs > WEBCAM_ABS_HOLD_NS) {
+            return turretCmdDeg;
+        }
+        // Hold the last camera-derived angle between frames: the webcam runs at ~30 fps
+        // while the control loop is ~50 Hz. Recomputing only on fresh frames made the
+        // command snap between SOTM-only and webcam-corrected every other loop, which
+        // spiked the turret error/lead and chattered the feeder.
+        double delta = Util.wrapDeg(webcamAbsHeldDeg - turretCmdDeg);
         double corr = Range.clip(delta * HiveCamera.Tune.correctionGain,
                 -HiveCamera.Tune.maxCorrectionDeg, HiveCamera.Tune.maxCorrectionDeg);
         return turretCmdDeg + corr;
     }
+
+    private static final long WEBCAM_ABS_HOLD_NS = 200_000_000L;
+    private double webcamAbsHeldDeg;
+    private long webcamAbsStampNs;
 
     @Override
     public void loop() {

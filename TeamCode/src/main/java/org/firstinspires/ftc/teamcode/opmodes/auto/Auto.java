@@ -68,7 +68,12 @@ public abstract class Auto extends RobotOpMode {
         public static double pathToleranceDeg = 10;
         public static double finalExtraFeedMs = 1200;
         public static double gardenDwellMs = 300;
+        /** Pollen taken per flower/garden pickup (Manual 10.3 staging: 4 per flower/garden). */
+        public static int flowerPickupBalls = 4;
+        public static int gardenPickupBalls = 4;
         public static double turretReadyDeg = 1.25;
+        /** Once a volley's feeder has started, it only pauses when aim error exceeds this (deg): avoids relay chatter on turret jitter. */
+        public static double feedAimReleaseDeg = 8.0;
         public static boolean earlyFinish = true;
         public static boolean holdAfterPath = true;
         public static boolean keepSpinning = true;
@@ -495,7 +500,16 @@ public abstract class Auto extends RobotOpMode {
     }
 
     protected boolean canFeedNow() {
-        return aimed() && shooter.canFeed();
+        // Do not run the feeder dry: with the possession estimate at zero there is nothing to launch.
+        return estimatedBalls > 0 && aimed() && shooter.canFeed();
+    }
+
+    /** Release condition for a volley already feeding: same checks, much wider aim tolerance. */
+    protected boolean canKeepFeeding() {
+        return shot != null
+                && turret.getMode() == Turret.Mode.TRACK
+                && turret.isOnTarget(AutoTune.feedAimReleaseDeg)
+                && shooter.canFeed();
     }
 
     private boolean aimed() {
@@ -548,6 +562,8 @@ public abstract class Auto extends RobotOpMode {
                     followPath("flowerAudience", AutoTune.flowerTimeoutMs),
                     setIntake(1),
                     waitMs(AutoTune.feedMs * 0.8),
+                    instant(() -> estimatedBalls = Math.min(AutoTune.maxPossession,
+                            estimatedBalls + AutoTune.flowerPickupBalls)),
                     setIntake(0.5),
                     instant(() -> ramp.set(ramp.off()))
             );
@@ -562,6 +578,8 @@ public abstract class Auto extends RobotOpMode {
                 setIntake(1),
                 followPath("flowerScoring", AutoTune.flowerTimeoutMs),
                 waitMs(AutoTune.feedMs * 0.7),
+                instant(() -> estimatedBalls = Math.min(AutoTune.maxPossession,
+                        estimatedBalls + AutoTune.flowerPickupBalls)),
                 setIntake(0.5),
                 instant(() -> ramp.set(ramp.off()))
         );
@@ -589,7 +607,9 @@ public abstract class Auto extends RobotOpMode {
                 followPath("backupGarden"),
                 setIntake(1),
                 instant(() -> ramp.set(ramp.off())),
-                followPath("toGarden")
+                followPath("toGarden"),
+                instant(() -> estimatedBalls = Math.min(AutoTune.maxPossession,
+                        estimatedBalls + AutoTune.gardenPickupBalls))
         );
     }
 
@@ -1396,17 +1416,30 @@ public abstract class Auto extends RobotOpMode {
 
     protected Command feed(double ms, int expectedBalls, double dryMs) {
         final AtomicLong startNs = new AtomicLong();
+        final java.util.concurrent.atomic.AtomicBoolean feeding = new java.util.concurrent.atomic.AtomicBoolean();
         return infinite(() -> {
-            shooter.setFeeding(canFeedNow());
+            boolean on;
+            if (!feeding.get()) {
+                on = canFeedNow();
+                if (on) feeding.set(true);
+            } else {
+                on = canKeepFeeding();
+                if (!on) {
+                    feeding.set(false);
+                }
+            }
+            shooter.setFeeding(on);
             intake.setThrottle(1);
         })
                 .setStart(() -> {
                     startNs.set(System.nanoTime());
+                    feeding.set(false);
                     shooter.resetShotCount();
                     intake.setThrottle(1);
                 })
                 .setDone(() -> volleyDone((System.nanoTime() - startNs.get()) * 1e-6, ms, expectedBalls, dryMs))
                 .setEnd(c -> {
+                    feeding.set(false);
                     shooter.setFeeding(false);
                     // Possession estimate: balls the RPM-dip counter saw leave are gone. A feed
                     // that counted zero launches means either the dips were missed (balls did

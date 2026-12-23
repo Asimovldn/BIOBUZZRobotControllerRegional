@@ -11,10 +11,12 @@ import org.firstinspires.ftc.teamcode.Context;
 import org.firstinspires.ftc.teamcode.systems.hardware.core.Mechanism;
 import org.firstinspires.ftc.vision.VisionPortal;
 import org.firstinspires.ftc.vision.apriltag.AprilTagClusterDetection;
+import org.firstinspires.ftc.vision.apriltag.AprilTagClusterMetadata;
 import org.firstinspires.ftc.vision.apriltag.AprilTagDetection;
 import org.firstinspires.ftc.vision.apriltag.AprilTagProcessor;
 import org.firstinspires.ftc.vision.apriltag.AprilTagSingleDetection;
 
+import java.lang.reflect.Method;
 import java.util.List;
 
 /**
@@ -53,10 +55,8 @@ public class HiveCamera extends Mechanism {
         /** |pitch - baseline| beyond this (deg) counts as tipped. Hive Tags default: 25. */
         public static double tippedThresholdDeg = 25;
         /** Scorable requires |roll| within this (deg); cells outside it are upside down. Hive Tags default: 90. */
-        public static double maxScorableRollDeg = 40;
+        public static double maxScorableRollDeg = 90;
         /** Scorable requires the cluster name to match the alliance letter (R/B), per Hive Tags. */
-
-        public static double minScorableRollDeg = 60;
         public static boolean allianceScorable = true;
         /** Consecutive tipped frames required before the tipped state latches for the rest of the match. */
         public static int confirmFrames = 5;
@@ -90,14 +90,25 @@ public class HiveCamera extends Mechanism {
     private boolean tippedLatched = false;
     private boolean tippedFrame = false;
     private int tippedStreak = 0;
-    // Debounced current state + tip-event counting (a tip can happen back and forth:
-    // pitch deviates from baseline, then returns to it on the next tip).
-    private boolean confirmedTippedState = false;
-    private boolean tipStateInitialized = false;
-    private boolean lastRawTipped = false;
-    private int rawStreak = 0;
+    // Dual-cell tip tracking. Each hive cell (Audience/Scoring, plus an unknown-cell
+    // bucket) keeps its own first-sighting pitch baseline and which hive orientation
+    // ("up cell") that baseline represented when first seen. Every frame maps the
+    // visible cell to a single observed up-cell value; one shared debounce counts a
+    // change as one tip event. That way switching between the south-facing Audience
+    // cell and the north-facing Scoring cell never looks like a tip, and seeing both
+    // cells flip on the same tip still counts once.
+    private static final int CELL_UNKNOWN = 2;
+    private final double[] cellBaselinePitch = {Double.NaN, Double.NaN, Double.NaN};
+    private final int[] cellBaselineUpCell = {0, 0, 0};
+    private final boolean[] cellBaselineSet = {false, false, false};
+    private boolean orientationInitialized = false;
+    // 0 = Audience cell up (match start), 1 = Scoring cell up (hive tipped odd times).
+    private int confirmedUpCell = 0;
+    private int rawUpCell = 0;
+    private int rawUpStreak = 0;
     private int tipCount = 0;
     private boolean baselineLockedThisRun = false;
+    private int bestCellIndex = CELL_UNKNOWN;
     private int visibleHiveTags = 0;
     private int seenTagId = -1;
     private double lastTiltDeg = Double.NaN;
@@ -150,13 +161,17 @@ public class HiveCamera extends Mechanism {
         try {
             List<AprilTagDetection> detections = processor.getDetections();
             visibleHiveTags = 0;
-            tippedFrame = false;
             scorableFrame = false;
 
             AprilTagDetection best = null;
             AprilTagDetection bestScorable = null;
             AprilTagDetection bestGoal = null;
+            // Tip check follows whichever hive cell is visible (the two cells face opposite
+            // directions, so normally only one is in view), tracked independently per cell.
+            AprilTagDetection tipDet = null;
+            int tipCell = -1;
             double bestTilt = Double.NaN;
+            bestCellIndex = CELL_UNKNOWN;
             lastClusterName = "";
             goalFresh = false;
             int[] goalIds = null;
@@ -184,11 +199,21 @@ public class HiveCamera extends Mechanism {
                 }
                 if (!hiveTag) continue;
 
+                int cell = identifyCell(d);
+                if (cell == -2) continue; // identifiable as the OTHER alliance's hive tags
+
                 visibleHiveTags++;
                 double tilt = Math.hypot(d.ftcPose.pitch, d.ftcPose.roll);
                 if (best == null || d.ftcPose.range < best.ftcPose.range) {
                     best = d;
                     bestTilt = tilt;
+                    bestCellIndex = cell == 0 ? 0 : cell == 1 ? 1 : CELL_UNKNOWN;
+                }
+                // Tip check follows the nearest visible cell, whichever it is (Audience or
+                // Scoring); per-cell baselines keep the two cells distinct.
+                if (tipDet == null || d.ftcPose.range < tipDet.ftcPose.range) {
+                    tipDet = d;
+                    tipCell = cell;
                 }
                 if (isScorable(d) && (bestScorable == null || d.ftcPose.range < bestScorable.ftcPose.range)) {
                     bestScorable = d;
@@ -207,7 +232,12 @@ public class HiveCamera extends Mechanism {
 
             if (best == null) {
                 tippedStreak = 0;
+                tippedFrame = false;
                 return;
+            }
+            if (tipDet == null) {
+                // No hive cell identified this frame: hold the tip state machine.
+                tippedFrame = false;
             }
 
             lastSeenNs = System.nanoTime();
@@ -238,36 +268,63 @@ public class HiveCamera extends Mechanism {
                 lastGoalKey = "";
             }
 
-            // Lock the upright baseline from the first sighting unless the user calibrated one.
-            if (Tune.autoCalibrateBaseline && !Tune.baselineLockedByUser && !baselineLockedThisRun) {
-                Tune.baselinePitchDeg = best.ftcPose.pitch;
-                baselineLockedThisRun = true;
-            }
+            if (tipDet != null) {
+                double tipPitch = tipDet.ftcPose.pitch;
+                int idx = tipCell == 0 ? 0 : tipCell == 1 ? 1 : CELL_UNKNOWN;
 
-            // Hive Tags tip check: nearest cell's pitch vs the upright baseline.
-            tippedFrame = Math.abs(best.ftcPose.pitch - Tune.baselinePitchDeg) > Tune.tippedThresholdDeg;
-            if (tippedFrame) {
-                tippedStreak++;
-                if (tippedStreak >= Math.max(1, Tune.confirmFrames)) tippedLatched = true;
-            } else {
-                tippedStreak = 0;
-            }
+                if (!cellBaselineSet[idx]) {
+                    if (Tune.baselineLockedByUser || !Tune.autoCalibrateBaseline) {
+                        // Manual/fixed baseline: Hive Tags semantics - pitch at baseline means
+                        // THIS cell is the up cell (Audience cell 0, Scoring cell 1).
+                        cellBaselinePitch[idx] = Tune.baselinePitchDeg;
+                        cellBaselineUpCell[idx] = idx == 0 ? 0 : idx == 1 ? 1 : 0;
+                    } else {
+                        // Auto baseline: capture this cell's first sighting. The first-ever cell
+                        // sighting assumes match-start Audience-up orientation; any later cell
+                        // first sighting is aligned to the already-confirmed orientation so
+                        // switching cells between tips never reads as a flip.
+                        if (!orientationInitialized) {
+                            orientationInitialized = true;
+                            confirmedUpCell = 0;
+                            rawUpCell = 0;
+                            rawUpStreak = 0;
+                        }
+                        cellBaselinePitch[idx] = tipPitch;
+                        cellBaselineUpCell[idx] = confirmedUpCell;
+                        if (!baselineLockedThisRun) {
+                            Tune.baselinePitchDeg = tipPitch;
+                            baselineLockedThisRun = true;
+                        }
+                    }
+                    cellBaselineSet[idx] = true;
+                }
 
-            // Debounce both directions; a confirmed state flip is one tip event.
-            if (tippedFrame == lastRawTipped) {
-                rawStreak++;
-            } else {
-                lastRawTipped = tippedFrame;
-                rawStreak = 1;
-            }
-            if (rawStreak >= Math.max(1, Tune.confirmFrames)) {
-                if (!tipStateInitialized) {
-                    tipStateInitialized = true;
-                    confirmedTippedState = tippedFrame;
-                } else if (tippedFrame != confirmedTippedState) {
-                    confirmedTippedState = tippedFrame;
-                    tipCount++;
-                    tippedLatched = true;
+                // Hive Tags tip check: this cell's pitch vs its own baseline. Map both cells
+                // onto one observed up-cell value (0 = Audience up, 1 = Scoring up).
+                boolean atBaseline = Math.abs(tipPitch - cellBaselinePitch[idx]) <= Tune.tippedThresholdDeg;
+                int observedUpCell = atBaseline ? cellBaselineUpCell[idx] : 1 - cellBaselineUpCell[idx];
+                tippedFrame = observedUpCell == 1;
+
+                if (tippedFrame) {
+                    tippedStreak++;
+                    if (tippedStreak >= Math.max(1, Tune.confirmFrames)) tippedLatched = true;
+                } else {
+                    tippedStreak = 0;
+                }
+
+                // Debounce the shared orientation; one confirmed change is one tip event.
+                if (observedUpCell == rawUpCell) {
+                    rawUpStreak++;
+                } else {
+                    rawUpCell = observedUpCell;
+                    rawUpStreak = 1;
+                }
+                if (rawUpStreak >= Math.max(1, Tune.confirmFrames)) {
+                    if (observedUpCell != confirmedUpCell) {
+                        confirmedUpCell = observedUpCell;
+                        tipCount++;
+                        tippedLatched = true;
+                    }
                 }
             }
 
@@ -286,9 +343,68 @@ public class HiveCamera extends Mechanism {
      * Hive Tags scorable rule: roll within the limit, and (clusters) name starts with the
      * alliance letter R/B. Singles without a usable name fall back to the alliance tag families.
      */
+    /**
+     * Cell identity for tip tracking: 0 = Audience cell, 1 = Scoring cell, -1 = unknown
+     * (cluster metadata without member ids), -2 = identifiable as the other alliance's tags.
+     * Member ids come from the real SDK's protected getMemberIds() (reflection) or the
+     * simulator's public method.
+     */
+    private int identifyCell(AprilTagDetection d) {
+        int[] ids = null;
+        if (d instanceof AprilTagSingleDetection) {
+            ids = new int[]{((AprilTagSingleDetection) d).id};
+        } else if (d instanceof AprilTagClusterDetection) {
+            AprilTagClusterMetadata meta = ((AprilTagClusterDetection) d).metadata;
+            if (meta != null) {
+                try {
+                    Method m = meta.getClass().getMethod("getMemberIds");
+                    Object r = m.invoke(meta);
+                    ids = toIds(r);
+                } catch (Exception e) {
+                    try {
+                        Method m = AprilTagClusterMetadata.class.getDeclaredMethod("getMemberIds");
+                        m.setAccessible(true);
+                        Object r = m.invoke(meta);
+                        ids = toIds(r);
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        if (ids == null || ids.length == 0) return -1;
+        if (runtime == null || runtime.GlobalAlliance == null) return -1;
+
+        boolean otherAllianceHiveId = false;
+        for (int id : ids) {
+            if (id < Tune.minHiveTagId || id > Tune.maxHiveTagId) continue;
+            if (contains(Context.TagFamilies.get(runtime.GlobalAlliance, "Audience"), id)) return 0;
+            if (contains(Context.TagFamilies.get(runtime.GlobalAlliance, "Scoring"), id)) return 1;
+            otherAllianceHiveId = true;
+        }
+        return otherAllianceHiveId ? -2 : -1;
+    }
+
+    private static int[] toIds(Object list) {
+        if (!(list instanceof List)) return null;
+        List<?> l = (List<?>) list;
+        int[] out = new int[l.size()];
+        for (int i = 0; i < out.length; i++) {
+            Object o = l.get(i);
+            if (!(o instanceof Number)) return null;
+            out[i] = ((Number) o).intValue();
+        }
+        return out;
+    }
+
+    private static boolean contains(int[] arr, int v) {
+        if (arr == null) return false;
+        for (int x : arr) if (x == v) return true;
+        return false;
+    }
+
     private boolean isScorable(AprilTagDetection d) {
         if (d.ftcPose == null) return false;
-        if (Math.abs(d.ftcPose.roll) > Tune.maxScorableRollDeg || Math.abs(d.ftcPose.roll) < Tune.minScorableRollDeg) return false;
+        if (Math.abs(d.ftcPose.roll) > Tune.maxScorableRollDeg) return false;
         if (!Tune.allianceScorable || runtime == null || runtime.GlobalAlliance == null) return true;
 
         String name = "";
@@ -323,21 +439,27 @@ public class HiveCamera extends Mechanism {
         Tune.baselinePitchDeg = bestPitch;
         Tune.baselineLockedByUser = true;
         baselineLockedThisRun = true;
+        // Re-read every cell against the manual baseline (Hive Tags absolute semantics).
+        for (int i = 0; i < cellBaselineSet.length; i++) cellBaselineSet[i] = false;
+        orientationInitialized = false;
+        rawUpStreak = 0;
         return true;
     }
 
-    /** Debounced current state: true while the nearest cell's pitch is off-baseline (odd number of tips from upright). */
-    public boolean isTippedNow() { return tipStateInitialized && confirmedTippedState; }
+    /** Debounced current state: true while the hive is in the odd-tip orientation (Scoring cell up). */
+    public boolean isTippedNow() { return orientationInitialized && confirmedUpCell == 1; }
 
     /** Confirmed tip events this OpMode (each stable-state flip counts once). */
     public int getTipCount() { return tipCount; }
 
-    public boolean isTipStateInitialized() { return tipStateInitialized; }
+    public boolean isTipStateInitialized() { return orientationInitialized; }
 
-    /** |nearest pitch - baseline| in degrees, NaN when nothing is seen. */
+    /** |nearest pitch - that cell's baseline| in degrees, NaN when nothing is seen. */
     public double getPitchDeviationDeg() {
         if (Double.isNaN(bestPitch)) return Double.NaN;
-        return Math.abs(bestPitch - Tune.baselinePitchDeg);
+        double baseline = cellBaselineSet[bestCellIndex]
+                ? cellBaselinePitch[bestCellIndex] : Tune.baselinePitchDeg;
+        return Math.abs(bestPitch - baseline);
     }
 
     public boolean isScorableFrame() { return scorableFrame; }

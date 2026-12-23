@@ -43,7 +43,7 @@ public class Shooter extends Mechanism {
         public static double feedLatchMs = 600;
 
         public static double dipTicks = 50;
-        public static double rearmTicks = 20;
+        public static double rearmTicks = 100;
         public static double shotGraceMs = 300;
         public static double targetSettleMs = 250;
     }
@@ -59,13 +59,22 @@ public class Shooter extends Mechanism {
         public static double kV = 0.00052;
         public static double maxPower = 1;
         public static boolean voltageComp = true;
+        /**
+         * Low-pass on the measured velocity used by the PID only (ms). The flywheel is a slow
+         * plant driven at the 20 ms OpMode rate: without it the proportional term saturates on
+         * every sample and the wheel limit-cycles around the target (ready flickers, the feeder
+         * stutters, and RPM-dip shot counting sees phantom balls). 0 disables the filter.
+         */
+        public static double velocityFilterMs = 80;
     }
 
     private DcMotorEx flywheel, feeder;
     private VoltageSensor battery;
     private final PIDFController pid = new PIDFController(0, 0, 0, 0);
 
-    private double velocity;
+    private double velocity, filteredVelocity;
+    private long lastFilterNs;
+    private boolean filterInit;
     private double voltage = 12, voltageScale = 1;
     private double openLoopPower = Double.NaN;
     private double lastTarget;
@@ -125,6 +134,19 @@ public class Shooter extends Mechanism {
         updateVoltage(now);
         syncHardware();
 
+        double filterMs = PowerTuning.velocityFilterMs;
+        if (!filterInit || filterMs <= 0 || lastFilterNs == 0) {
+            filteredVelocity = velocity;
+            filterInit = true;
+        } else {
+            double dtSec = (now - lastFilterNs) * 1e-9;
+            if (dtSec > 0 && dtSec < 0.25) {
+                double alpha = 1.0 - Math.exp(-dtSec / (filterMs * 1e-3));
+                filteredVelocity += alpha * (velocity - filteredVelocity);
+            }
+        }
+        lastFilterNs = now;
+
         double target = Math.abs(targetVelocity);
         if (Math.abs(target - lastTarget) > 15) lastTargetChangeNs = now;
         lastTarget = target;
@@ -147,9 +169,9 @@ public class Shooter extends Mechanism {
         }
 
         spinning = true;
-        double error = target - velocity;
 
         if (powerMode) {
+            double error = target - filteredVelocity;
             pid.setGains(PowerTuning.kP, PowerTuning.kI, PowerTuning.kD, 0);
             if (PowerTuning.kI > 0) pid.setIntegralClamp(0.3 / PowerTuning.kI);
 
@@ -163,6 +185,7 @@ public class Shooter extends Mechanism {
         pid.setGains(Tuning.kP, Tuning.kI, Tuning.kD, 0);
         if (Tuning.kI > 0) pid.setIntegralClamp(0.3 / Tuning.kI);
 
+        double error = target - velocity;
         double feedforward = Tuning.kV * target * (Tuning.voltageComp ? voltageScale : 1);
         double output = feedforward + pid.calculate(error);
 
@@ -227,15 +250,22 @@ public class Shooter extends Mechanism {
         if (ready) {
             feedOk = true;
         } else if (feedOk) {
+            // While feeding, only an underspeed hurts the shot. Overspeed just launches harder, so it must
+            // never cut the feeder mid-ball (the PID overshoot after each launch would otherwise stutter it).
             boolean active = feedOn || (now - lastFeedNs) * 1e-6 < Tuning.feedLatchMs;
-            boolean within = diff > -Tuning.feedTolerance && diff < Tuning.maxOvershoot + Tuning.readyHysteresis;
+            boolean within = diff > -Tuning.feedTolerance;
             feedOk = active && within;
         }
 
-        detectShot(now, target - speed);
+        detectShot(now, target);
     }
 
-    private void detectShot(long now, double below) {
+    private void detectShot(long now, double target) {
+        // Shot = a sudden launch dip below the (lagging) filtered speed, not a slow swing around
+        // the target: the raw encoder can ring +/-40 tps after every launch, and measuring the
+        // drop against the target counted that ringing as extra balls (which cut volleys early).
+        double reference = PowerTuning.velocityFilterMs > 0 ? filteredVelocity : target;
+        double below = reference - Math.abs(velocity);
         if ((now - lastTargetChangeNs) * 1e-6 < Tuning.targetSettleMs) {
             armed = false;
             return;
