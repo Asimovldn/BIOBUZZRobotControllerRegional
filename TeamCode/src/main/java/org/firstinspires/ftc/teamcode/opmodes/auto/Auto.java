@@ -98,15 +98,20 @@ public abstract class Auto extends RobotOpMode {
         public static double pollenChaseTimeoutMs = 3000;
         /** Give up at one search stop when no pollen has been seen for this long (and we are not mid-drive). */
         public static double pollenNoSeeGiveUpMs = 1200;
+        /** Longer chase timeout for post-shot pollen collection at hive ends (drive + scan + intake). */
+        public static double pollenCollectionTimeoutMs = 8000;
         /** Balls to collect per chase stage before stopping on its own (also capped by possession, below). */
-        public static int pollenMaxTargets = 4;
+        public static int pollenMaxTargets = 6;
         /**
          * Stop this far short of the ball centre so the intake mouth reaches it, inches.
          * Approx (centre-to-intake-mouth distance) - ball radius: mouth must actually reach
          * the ball. Was 11in (stopped short of the mouth, balls never entered); lens now sits
          * behind centre (forwardOffset -1), so no overshoot concern. Tune by measuring mouth.
+         * For floor intake: intake mouth is ~14in ahead of robot center (robotRadius+1).
+         * Robot must stop ~14in short of ball center so intake mouth reaches ball.
+         * The dwell "same ball" check uses a 15in radius to account for robot driving to the ball.
          */
-        public static double pollenStopShortIn = 5;
+        public static double pollenStopShortIn = 14;
         /** Stationary intake dwell at each ball stop before judging pickup success, ms. */
         public static double intakeDwellMs = 2500;
         /**
@@ -680,9 +685,21 @@ public abstract class Auto extends RobotOpMode {
         return chasePollens(new AtomicInteger(), new AtomicBoolean());
     }
 
+    // Custom timeout for chasePollens (0 = use default AutoTune values)
+    private double customChaseTimeoutMs = 0;
+
     protected Command chasePollens(AtomicInteger arrivalsOut, AtomicBoolean seenOut) {
+        return chasePollensInternal(arrivalsOut, seenOut, 0);
+    }
+
+    protected Command chasePollensWithTimeout(AtomicInteger arrivalsOut, AtomicBoolean seenOut, double timeoutMs) {
+        return chasePollensInternal(arrivalsOut, seenOut, timeoutMs);
+    }
+
+    private Command chasePollensInternal(AtomicInteger arrivalsOut, AtomicBoolean seenOut, double timeoutMs) {
         final AtomicLong startNs = new AtomicLong();
         final AtomicLong lastSeenNs = new AtomicLong();
+        customChaseTimeoutMs = timeoutMs;
         final AtomicInteger arrivals = new AtomicInteger();
         final AtomicInteger budget = new AtomicInteger();
         final AtomicBoolean following = new AtomicBoolean();
@@ -793,7 +810,9 @@ public abstract class Auto extends RobotOpMode {
                             Pose sameAfterDwell = null;
                             if (dt != null) {
                                 for (Pose p : pollenFinder.pollens()) {
-                                    if (Math.hypot(p.x() - dt.x(), p.y() - dt.y()) < 6) { sameAfterDwell = p; break; }
+                                    // Threshold increased from 6 to 15: robot drives ~14in to ball,
+                                        // so ball's projected position shifts ~14in from original target.
+                                        if (Math.hypot(p.x() - dt.x(), p.y() - dt.y()) < 15) { sameAfterDwell = p; break; }
                                 }
                             }
                             if (sameAfterDwell != null) {
@@ -970,6 +989,7 @@ public abstract class Auto extends RobotOpMode {
                     double stopBudgetMs = AutoTune.scanEnabled
                             ? Math.max(AutoTune.pollenChaseTimeoutMs, AutoTune.scanTimeoutMs)
                             : AutoTune.pollenChaseTimeoutMs;
+                    if (customChaseTimeoutMs > 0) stopBudgetMs = customChaseTimeoutMs;
                     return blocked.get()
                             || elapsedMs >= stopBudgetMs
                             || arrivals.get() >= budget.get()
@@ -983,6 +1003,7 @@ public abstract class Auto extends RobotOpMode {
                 .setEnd(c -> {
                     intake.setThrottle(0);
                     follower.hold(follower.pose());
+                    customChaseTimeoutMs = 0;
                 });
     }
 
@@ -1033,6 +1054,20 @@ public abstract class Auto extends RobotOpMode {
         double x = Context.FIELD_CENTER
                 + (blue ? 1 : -1) * (Context.HiveLocations.FRAME_HALF_WIDTH_IN + AutoTune.shootingSpotDistanceIn);
         return new Pose(x, Context.FIELD_CENTER, blue ? Math.PI : 0);
+    }
+
+    /** Pollen collection spot: closer to hive frame (8in) to see spilled pollen from tips.
+     *  The normal shooting spot (26in) is too far for the ground camera (~20in max range). */
+    protected Pose pollenCollectionSpotFor(String location) {
+        Pose goal = Context.HiveLocations.get(poseAlliance(), location);
+        if (goal == null) return null;
+
+        boolean audience = compare(location, "Audience");
+        // 8 inches from frame base (inside camera range), aligned with cell x
+        double y = Context.FIELD_CENTER
+                + (audience ? -1 : 1) * (Context.HiveLocations.FRAME_HALF_DEPTH_IN + 8);
+        double heading = Math.atan2(goal.y() - y, 0);
+        return new Pose(goal.x(), y, heading);
     }
 
     /** Drives to {@link #otherHiveSearchPose()}, computed when it runs. */
@@ -1190,7 +1225,25 @@ public abstract class Auto extends RobotOpMode {
                                 driveToSearchPose(() -> shootingSpotFor(endLoc.get()))
                         )),
                 instant(() -> blockGo.set(estimatedBalls >= AutoTune.tipMinBlockBalls)),
-                onlyIf(() -> blockGo.get(), shootTipBlock())
+                onlyIf(() -> blockGo.get(), shootTipBlock()),
+
+                // After shooting, drive closer to hive (8in from frame) to collect spilled pollen
+                // The shooting spot (26in) is too far for ground camera to see spills at cell mouth.
+                // Use longer timeout (8s) for drive + scan + intake at collection spot.
+                onlyIf(() -> AutoTune.pollenChaseEnabled && finderReady() && possessionHeadroom() > 0,
+                        sequential(
+                                driveToSearchPose(() -> pollenCollectionSpotFor(endLoc.get())),
+                                chasePollensWithTimeout(arrivals, seen, AutoTune.pollenCollectionTimeoutMs)
+                        )),
+
+                // Outside transit between ends: side spot on the middle tiles,
+                // collecting anything that fell on the arena side en route.
+                onlyIf(() -> AutoTune.pollenRelocateEnabled && finderReady()
+                                && possessionHeadroom() > 0,
+                        sequential(
+                                driveToSearchPose(this::sideShootingSpot),
+                                chasePollens(arrivals, seen)
+                        ))
         );
     }
 
