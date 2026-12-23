@@ -122,6 +122,13 @@ public abstract class Auto extends RobotOpMode {
         public static boolean slowApproachEnabled = true;
         public static double slowApproachIn = 16;
         /**
+         * Minimum drive distance (inches) before switching to dwell-at-ball.
+         * Was 2in: with pollenStopShortIn=14 and collection spot at ~11.5in from ball,
+         * robot stops 1.5in short and dwells instead of driving the last critical inches.
+         * Reduce to 0.5in to ensure robot reaches the intake-optimal position.
+         */
+        public static double minDriveToBallIn = 0.5;
+        /**
          * Spin-scan at each search stop: rotate in steps and chase anything that appears,
          * instead of only looking where the robot happens to face on arrival. Repeats after
          * each pickup (demo-style continuous re-acquire) until the stop budget/timeout.
@@ -517,6 +524,11 @@ public abstract class Auto extends RobotOpMode {
                 && shooter.canFeed();
     }
 
+    /** Override in subclasses (e.g., TestSoloC) to disable spin-scan for specific pollen chases. */
+    protected boolean isScanEnabledForChase() {
+        return AutoTune.scanEnabled;
+    }
+
     private boolean aimed() {
         return shot != null
                 && turret.getMode() == Turret.Mode.TRACK
@@ -717,7 +729,11 @@ public abstract class Auto extends RobotOpMode {
         final AtomicLong dwellStartNs = new AtomicLong();
         final java.util.concurrent.atomic.AtomicReference<Pose> dwellTarget =
                 new java.util.concurrent.atomic.AtomicReference<>();
+        final AtomicBoolean verifying = new AtomicBoolean();
+        final AtomicLong verifyStartNs = new AtomicLong();
         final AtomicBoolean blocked = new AtomicBoolean();
+        // Allow subclasses to disable scanning for specific chases
+        final boolean enableScanning = isScanEnabledForChase();
         final AtomicInteger stillCount = new AtomicInteger();
         final java.util.concurrent.atomic.AtomicReference<Pose> targetBall =
                 new java.util.concurrent.atomic.AtomicReference<>();
@@ -750,7 +766,7 @@ public abstract class Auto extends RobotOpMode {
                     stillCount.set(0);
                     targetBall.set(null);
                     ignoredBalls.clear();
-                    scanning.set(AutoTune.scanEnabled);
+                    scanning.set(enableScanning);
                     scanRestarted.set(false);
                     scanStep.set(0);
                     settledFrames.set(0);
@@ -815,18 +831,34 @@ public abstract class Auto extends RobotOpMode {
                         // segment completion was judged instantly, with no dwell at all).
                         if ((System.nanoTime() - dwellStartNs.get()) * 1e-6 >= AutoTune.intakeDwellMs) {
                             dwelling.set(false);
+                            verifying.set(true);
+                            verifyStartNs.set(System.nanoTime());
+                        }
+                        return;
+                    }
+
+                    if (verifying.get()) {
+                        // Post-dwell verification: wait for physics step to capture the ball.
+                        // The detector lags by one physics step. Check if the ball is GONE from its
+                        // original position (dwellTarget). If the detector no longer sees a ball
+                        // at that position, the intake captured it.
+                        if ((System.nanoTime() - verifyStartNs.get()) * 1e-6 >= 0.1) { // 100ms = ~5 loop cycles
+                            verifying.set(false);
                             Pose dt = dwellTarget.get();
-                            Pose sameAfterDwell = null;
+                            boolean ballStillThere = false;
                             if (dt != null) {
                                 for (Pose p : pollenFinder.pollens()) {
-                                    // Threshold increased from 6 to 15: robot drives ~14in to ball,
-                                        // so ball's projected position shifts ~14in from original target.
-                                        if (Math.hypot(p.x() - dt.x(), p.y() - dt.y()) < 15) { sameAfterDwell = p; break; }
+                                    if (Math.hypot(p.x() - dt.x(), p.y() - dt.y()) < 8) { // tighter threshold
+                                        ballStillThere = true;
+                                        break;
+                                    }
                                 }
                             }
-                            if (sameAfterDwell != null) {
-                                ignoredBalls.add(sameAfterDwell);
+                            if (ballStillThere) {
+                                // Ball still detected at original position -> not captured
+                                ignoredBalls.add(dt);
                             } else {
+                                // Ball no longer detected at original position -> captured
                                 arrivals.incrementAndGet();
                                 arrivalsOut.incrementAndGet();
                                 estimatedBalls = Math.min(AutoTune.maxPossession, estimatedBalls + 1);
@@ -834,6 +866,8 @@ public abstract class Auto extends RobotOpMode {
                             targetBall.set(null);
                             finalApproach.set(false);
                         }
+                        // Hold position during verification
+                        follower.hold(follower.pose());
                         return;
                     }
 
@@ -963,7 +997,7 @@ public abstract class Auto extends RobotOpMode {
                             ball.y() - Math.sin(bearing) * AutoTune.pollenStopShortIn,
                             bearing);
 
-                    if (Math.hypot(stop.x() - cur.x(), stop.y() - cur.y()) > 2) {
+                    if (Math.hypot(stop.x() - cur.x(), stop.y() - cur.y()) > AutoTune.minDriveToBallIn) {
                         // Slowed approach: far targets first drive to a pre-stop short of the
                         // stop; the short final segment from rest is braking-limited (see
                         // preStopFor). Near targets go direct (already a short segment).
