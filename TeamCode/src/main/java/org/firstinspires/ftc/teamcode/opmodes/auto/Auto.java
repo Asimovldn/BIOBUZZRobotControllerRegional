@@ -1225,8 +1225,11 @@ public abstract class Auto extends RobotOpMode {
             // iteration - straight to park.
             cycles.add(sequential(
                     instant(() -> {
+                        // Always run cycles to collect pollen; shooting is gated inside tipEndStage via blockGo.
+                        // Only stop if loop is done, no possession headroom, or finder not ready.
                         cycleGo.set(!loopDone.get()
-                                && (cycleProgressed.get() || estimatedBalls >= AutoTune.tipMinBlockBalls));
+                                && possessionHeadroom() > 0
+                                && finderReady());
                         // Nearest end first, recomputed each cycle (robot ends a
                         // cycle at the far end; cycle 2 should start there).
                         firstEnd.set(Context.HiveLocations.sideForPose(
